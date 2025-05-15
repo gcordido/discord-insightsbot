@@ -26,17 +26,11 @@ class Client(commands.Bot):
         except Exception as e:
             print(f'Failed to sync commands: {e}')
         
-
-
 intents = discord.Intents.default()
 intents.message_content = True
 client = Client(command_prefix="!", intents=intents)
 
 GUILD_ID = discord.Object(id=discord_channel)
-
-@client.tree.command(name="hello", description="Say hello!", guild=GUILD_ID)
-async def sayHello(interaction: discord.Interaction):
-    await interaction.response.send_message("Hello!")
 
 @client.tree.command(name='getmessages', description='Get messages from a channel', guild=GUILD_ID)
 async def getMessages(interaction: discord.Interaction):
@@ -44,12 +38,15 @@ async def getMessages(interaction: discord.Interaction):
         await interaction.response.send_message("You do not have permission to use this command.", ephemeral=True)
         return
 
+    today = datetime.now.astimezone().replace(second=0, microsecond=0)
+    today_str = local_now.strftime("%Y-%m-%dT%H:%M %Z")
+    
     channel = interaction.channel
     messages = []
     async for message in channel.history(limit=500, oldest_first=True):
         messages.append({'author': message.author.name, 'content': message.content})
     
-    file_name = f'messages-{channel.name}.json'
+    file_name = f'messages-{channel.name}{today_str}.json'
     with open(file_name, mode='w', encoding='utf-8') as file:
         json.dump(messages, file, ensure_ascii=False, indent=4)
     
@@ -81,7 +78,7 @@ async def summarize(interaction: discord.Interaction):
         print("Sending request to OpenAI API...")
         response = await get_response(client.azure_client, prompt=json.dumps(messages), system_message=sys_message)
         
-        file_name = f'summary-{channel.name}.md'
+        file_name = f'summary-{channel.name}{today}.md'
         with open(file_name, mode='w', encoding='utf-8') as file:
             file.write(response)
         
