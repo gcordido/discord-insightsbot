@@ -1,13 +1,25 @@
+import os
 from os import environ as env
 from openai import AzureOpenAI
-from dotenv import load_dotenv
+from dotenv import load_dotenv, find_dotenv
 import asyncio
 
 def create_client() -> AzureOpenAI:
-    load_dotenv("./.env")
+    dotenv_path = find_dotenv()
+    load_dotenv(dotenv_path, override=True)  # Load environment variables from .env file
     api_key = env.get("AZURE_OPENAI_API_KEY")
-    endpoint = env.get("AZURE_OPENAI_API_ENDPOINT")
+    endpoint = env.get("AZURE_OPENAI_API_BASE")
     api_version = env.get("AZURE_OPENAI_API_VERSION")
+    missing = [
+        v for v in (
+            "AZURE_OPENAI_API_BASE", 
+            "AZURE_OPENAI_API_KEY", 
+            "AZURE_OPENAI_API_VERSION"
+        ) if not os.getenv(v)
+    ]
+    if missing:
+        raise RuntimeError(f"Missing required environment variables: {', '.join(missing)}")
+
 
     client = AzureOpenAI(
         api_key=api_key,
