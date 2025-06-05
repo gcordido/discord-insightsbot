@@ -28,6 +28,7 @@ class Client(commands.Bot):
         
 intents = discord.Intents.default()
 intents.message_content = True
+intents.members = True
 client = Client(command_prefix="!", intents=intents)
 
 GUILD_ID = discord.Object(id=discord_channel)
@@ -44,7 +45,12 @@ async def getMessages(interaction: discord.Interaction):
     channel = interaction.channel
     messages = []
     async for message in channel.history(limit=1000, oldest_first=True):
-        messages.append({'author': message.author.name, 'content': message.content})
+                messages.append({
+            'author': message.author.name,
+            'content': message.content,
+            'link': message.jump_url,
+            'author_role': str(getattr(message.author, 'top_role', 'None'))  # safe member role
+        })
     
     file_name = f'messages-{channel.name}{today_str}.json'
     with open(file_name, mode='w', encoding='utf-8') as file:
@@ -72,7 +78,7 @@ async def summarize(interaction: discord.Interaction):
     sys_message = (
         "Given a JSON dump from a channel in the Azure AI Discord, analyze the comments from users and extract out feedback positive and negative about Microsoft products and services.\n\n"
         "Summarize the themes of the opinions expressed here. For each theme, output a markdown header. Include direct \"quotations\" (with author attribution) where appropriate. You MUST quote directly from users when crediting them, with double quotes. Fix HTML entities. Output markdown. Go long. Include a section of quotes that illustrate opinions uncommon in the rest of the piece.\n"
-        f"The title of the summary should be 'Summary of {channel.name} Channel'."
+        f"The title of the summary should be 'Summary of {channel_name} Channel'."
     )
 
     try:
@@ -104,36 +110,45 @@ async def analyze(interaction: discord.Interaction):
 
     today = datetime.now(timezone.utc)
     date_range = today - timedelta(days=60)
+    #create a variable for easily read date range, in the format of "April 1, 2024 - June 1, 2024" as an example
+    date_range_str = f"{date_range.strftime('%B %d, %Y')} - {today.strftime('%B %d, %Y')}"
 
     channel = interaction.channel
     channel_name = channel.name
     messages = []
     
     async for message in channel.history(limit=500, after=date_range, oldest_first=True):
-        messages.append({'author': message.author.name, 'content': message.content})
+        messages.append({
+            'author': message.author.name,
+            'content': message.content,
+            'link': message.jump_url,
+            'author_role': str(getattr(message.author, 'top_role', 'None'))  # safe member role
+        })
 
     sys_message = (
         "You will receive a JSON file containing all messages from a specific channel in the Azure AI Foundry Discord server. Each message entry includes at least a message ID, timestamp, author, and content.\n\n"
         "**Your task is to:**\n\n"
-        "1. Perform a comprehensive sentiment analysis on the entire conversation dataset.\n"
-        "2. Identify and showcase examples of outstanding sentiment, including some of the most positive, most negative, and most neutral messages or exchanges.\n"
-        "3. Summarize your overall findings about the sentiment trends in the channel.\n"
+        "1. Perform a comprehensive sentiment analysis focused on **Microsoft Products** on the entire conversation dataset. You MUST ignore messages from people with the *Microsoft* author_role.\n"
+        "2. Identify and showcase examples of outstanding sentiment, including some of the most positive, most negative, and mixed messages or exchanges. These must be *focused and solely* about Microsoft product and MUST NOT be from messages with author_role: Microsoft.\n"
+        "3. Summarize your overall findings about the sentiment trends in the channel, focusing on product.\n"
         "4. Present the results as a neatly markdown-formatted file with a professional tone.\n"
         "5. Do NOT include any markdown codebloack delimiters, just produce the raw markdown content.\n"
         "**Markdown Format requirements:**\n"
         "- A brief executive summary section highlighting the key insights and sentiment trends.\n"
         "- A well-formatted table (or tables) showcasing the outstanding sentiment examples:\n"
-        "- Columns: Message ID | Timestamp | Author | Sentiment Score | Sentiment Label | Content\n"
+        "- Columns: Message Link | Timestamp | Author | Sentiment Score | Sentiment Label | Content\n"
         "- Sort examples by sentiment strength where appropriate.\n"
-        "- Use color-coded sentiment labels or icons (e.g., 👍 for positive, ⚠️ for neutral, 👎 for negative) for quick visual reference.\n"
+        "- Use color-coded sentiment labels or icons (e.g., 👍 for positive, ⚠️ for mixed, 👎 for negative) for quick visual reference.\n"
         "- Include a concluding section with any recommendations or observations.\n\n"
         "**Example of how to present the table:**\n"
-        "Timestamp\tAuthor\tSentiment Score\tSentiment Label\tContent\n"
-        "2024-04-25 14:32:00\tUserA\t0.95\t👍 Positive\t\"This new feature is fantastic! It really helps.\"\n"
-        "2024-04-26 09:15:12\tUserB\t-0.85\t👎 Negative\t\"I'm having lots of trouble with the setup.\"\n\n"
+        "Message Link\tTimestamp\tAuthor\tSentiment Score\tSentiment Label\tContent\n"
+        "(link)\t2024-04-25 14:32:00\tUserA\t0.95\t👍 Positive\t\"This new feature is fantastic! It really helps.\"\n"
+        "(link)\t2024-04-26 09:15:12\tUserB\t-0.85\t👎 Negative\t\"I'm having lots of trouble with the setup.\"\n\n"
         "---\n\n"
         "Make sure to adjust the sentiment score scale according to your model's output, and keep the overall tone formal yet engaging.\n"
-        f"The title of the report should be 'Sentiment Analysis Report for {channel_name} Channel'."
+        f"The title of the report should be 'Sentiment Analysis Report for {channel_name} Channel'.\n"
+        f"The title should be followed by a date range indicating the period the analysis covers. Use the value of {date_range_str}\n"
+        "At the beginning of the report there should be a message stating how positive or negative the overall sentiment is with a percentage score (e.g., Overall Sentiment: 76% Positive and the number of messages analyzed."
     )
 
     try:
