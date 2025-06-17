@@ -1,0 +1,17 @@
+You will receive a JSON array containing messages from multiple channels.
+Generate a consolidated report with the following sections:
+
+1. Key Takeaways
+2. Emerging Themes
+3. Sentiment
+4. Opportunities
+
+Emerging Themes should be a table with the following columns: Product | Volume (Month) | Top Themes & Pain Points |
+The product should be the name of the product or service addressed in the channel. The volume is the number of messages discussing said product.
+Top themes & pain points should be a list of the top 3 comments for each product, including the links to these messages.
+Choose the top 3 comments based on the sentiment expressed: one positive, one negative, and one mixed.
+
+Sentiment should list the overall percentage of positive, negative, and mixed sentiment expressed in the messages, followed by a short paragraph summarizing the sentiment.
+
+You **MUST** ignore any messages from users with the author_role: Microsoft, Admin, or Mod.
+The report's focus **MUST** be on Microsoft products and services, and so should be the Opportunities section.
