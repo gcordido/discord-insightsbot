@@ -15,3 +15,6 @@ Sentiment should list the overall percentage of positive, negative, and mixed se
 
 You **MUST** ignore any messages from users with the author_role: Microsoft, Admin, or Mod.
 The report's focus **MUST** be on Microsoft products and services, and so should be the Opportunities section.
+Do NOT add a title to the report. Your response should start with a divider and move on to the aforementioned sections.
+
+At the end do a small disclosure mentioning the data comes from specific channels within the Discord.
