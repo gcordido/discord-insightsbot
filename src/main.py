@@ -4,6 +4,7 @@ import json
 from datetime import datetime, timedelta, timezone
 import httpx
 from connections import create_client, get_response
+from zoneinfo import ZoneInfo  # for timezone handling
 import asyncio
 from os import environ as env
 from dotenv import load_dotenv
@@ -45,8 +46,8 @@ client = Client(command_prefix="!", intents=intents)
 GUILD_ID = discord.Object(id=discord_channel)
 
 @client.tree.command(name='getmessages', description='Get messages from a channel in a JSON format', guild=GUILD_ID)
-@app_commands.describe(target="Channel to retrieve messages from")
-async def getMessages(interaction: discord.Interaction, target: discord.TextChannel):
+@app_commands.describe(target="Channel to retrieve messages from", days="How many days back to include (default: 60)")
+async def getMessages(interaction: discord.Interaction, target: discord.TextChannel, days: int = 60):
     # restrict usage to #insights channel
     if interaction.channel.name.lower() != INSIGHTS_CHANNEL_NAME:
         await interaction.response.send_message(f"This command can only be used in #{INSIGHTS_CHANNEL_NAME}.", ephemeral=True)
@@ -58,12 +59,13 @@ async def getMessages(interaction: discord.Interaction, target: discord.TextChan
     # Acknowledge interaction to prevent timeout
     await interaction.response.defer(ephemeral=True, thinking=True)
 
-    today = datetime.now(timezone.utc).date()
+    today = datetime.now(timezone.utc)
+    start_date = today - timedelta(days=days)
     today_str = today.strftime("%Y-%m-%d")
-    
+
     channel = target
     messages = []
-    async for message in channel.history(limit=1000, oldest_first=True):
+    async for message in channel.history(limit=1000, after=start_date, oldest_first=True):
                 messages.append({
             'author': message.author.name,
             'content': message.content,
@@ -78,9 +80,9 @@ async def getMessages(interaction: discord.Interaction, target: discord.TextChan
     
     await interaction.followup.send(content='Here is your JSON file:', file=discord.File(file_path), ephemeral=True)
 
-@client.tree.command(name='summarize', description='Summarize messages from the last 2 months in a specific channel', guild=GUILD_ID)
-@app_commands.describe(target="Channel to summarize")
-async def summarize(interaction: discord.Interaction, target: discord.TextChannel):
+@client.tree.command(name='summarize', description='Summarize messages from the last 2 months in a channel', guild=GUILD_ID)
+@app_commands.describe(target="Channel to summarize", days="How many days back to include (default: 60)")
+async def summarize(interaction: discord.Interaction, target: discord.TextChannel, days: int = 60):
     # restrict usage to #insights channel
     if interaction.channel.name.lower() != INSIGHTS_CHANNEL_NAME:
         await interaction.response.send_message(f"This command can only be used in #{INSIGHTS_CHANNEL_NAME}.", ephemeral=True)
@@ -90,7 +92,7 @@ async def summarize(interaction: discord.Interaction, target: discord.TextChanne
         return
 
     today = datetime.now(timezone.utc)
-    date_range = today - timedelta(days=60)
+    date_range = today - timedelta(days=days)
 
     channel = target
     channel_name = channel.name
@@ -122,9 +124,9 @@ async def summarize(interaction: discord.Interaction, target: discord.TextChanne
             await interaction.followup.send(f"An error occurred: {e}", ephemeral=True)
             return
         
-@client.tree.command(name='analyze', description='Creates a Sentiment Analysis report for messages from the last 2 months in a specific channel', guild=GUILD_ID)
-@app_commands.describe(target="Channel to analyze")
-async def analyze(interaction: discord.Interaction, target: discord.TextChannel):  # allow choosing a channel
+@client.tree.command(name='analyze', description='Creates a Sentiment Analysis report for messages from the last N days in a channel', guild=GUILD_ID)
+@app_commands.describe(target="Channel to analyze", days="How many days back to include (default: 60)")
+async def analyze(interaction: discord.Interaction, target: discord.TextChannel, days: int = 60):  # allow choosing a channel and custom range
     # restrict slash invocation to #insights channel
     if interaction.channel.name.lower() != INSIGHTS_CHANNEL_NAME:
         await interaction.response.send_message(f"This command can only be used in #{INSIGHTS_CHANNEL_NAME}.", ephemeral=True)
@@ -134,7 +136,7 @@ async def analyze(interaction: discord.Interaction, target: discord.TextChannel)
         return
 
     today = datetime.now(timezone.utc)
-    date_range = today - timedelta(days=60)
+    date_range = today - timedelta(days=days)
     #create a variable for easily read date range, in the format of "April 1, 2024 - June 1, 2024" as an example
     date_range_str = f"{date_range.strftime('%B %d, %Y')} - {today.strftime('%B %d, %Y')}"
 
@@ -150,19 +152,34 @@ async def analyze(interaction: discord.Interaction, target: discord.TextChannel)
             'author_role': str(getattr(message.author, 'top_role', 'None'))  # safe member role
         })
 
+    
+
     sys_path = Path(__file__).parent / "sys_messages" / "analyze.txt"
     sys_message = sys_path.read_text().format(channel_name=channel_name, date_range_str=date_range_str)
 
     try:
         await interaction.response.defer(ephemeral=True, thinking=True)
         print("Sending request to OpenAI API...")
-        response = await get_response(client.azure_client, prompt=json.dumps(messages), system_message=sys_message)
-        
+        # Step A: Score messages and calculate sentiment statistics
+        scored_messages = await score_messages(client.azure_client, messages)
+        stats = summarize_scores(scored_messages)
+        # Step B: Generate AI-driven analysis using scored messages
+        response = await get_response(
+            client.azure_client,
+            prompt=json.dumps(scored_messages),
+            system_message=sys_message
+        )
+        # Step C: Prepend a sentiment breakdown section
+        breakdown = (
+            "## Sentiment Breakdown\n"
+            f"Positive: {stats['positive_pct']:.1f}%, Negative: {stats['negative_pct']:.1f}%, Neutral: {stats['neutral_pct']:.1f}%\n\n"
+        )
+        content = breakdown + response
+        # Write combined markdown to file
         file_name = f'analysis-{channel.name}{today}.md'
         file_path = os.path.join(GENERATED_DIR, file_name)
         with open(file_path, mode='w', encoding='utf-8') as file:
-            file.write(response)
-        
+            file.write(content)
         await interaction.followup.send(content='Here is your markdown file:', file=discord.File(file_path), ephemeral=True)
     except httpx.HTTPStatusError as e:
         if e.response.status_code == 429:
@@ -170,9 +187,9 @@ async def analyze(interaction: discord.Interaction, target: discord.TextChannel)
             await asyncio.sleep(60)
 
 
-@client.tree.command(name='sentiment', description='Generates a JSON file of messages with sentiment scores', guild=GUILD_ID)
-@app_commands.describe(target="Channel to analyze")
-async def get_sentiment(interaction: discord.Interaction, target: discord.TextChannel):
+@client.tree.command(name='sentiment', description='Generates a sentiment analysis report for messages from the last 2 months in a channel', guild=GUILD_ID)
+@app_commands.describe(target="Channel to analyze", days="How many days back to include (default: 60)")
+async def get_sentiment(interaction: discord.Interaction, target: discord.TextChannel, days: int = 60):
     # restrict usage to #insights channel
     if interaction.channel.name.lower() != INSIGHTS_CHANNEL_NAME:
         await interaction.response.send_message(f"This command can only be used in #{INSIGHTS_CHANNEL_NAME}.", ephemeral=True)
@@ -182,7 +199,7 @@ async def get_sentiment(interaction: discord.Interaction, target: discord.TextCh
         return
 
     today = datetime.now(timezone.utc)
-    date_range = today - timedelta(days=60)
+    date_range = today - timedelta(days=days)
 
     channel = target  # use the passed‐in channel
     channel_name = channel.name
@@ -227,9 +244,10 @@ async def report_fix(interaction: discord.Interaction):
     # acknowledge the interaction immediately to avoid expiration
     await interaction.response.defer(ephemeral=True, thinking=True)
 
-    # gather messages from specified channels for the last 60 days
-    today = datetime.now(timezone.utc)
-    date_range = today - timedelta(days=17)
+    # static weekly window for report: from this week's Monday 8AM PST minus 14 days to Monday 8AM PST
+    start_utc, end_utc = get_static_range(14)
+    date_range = start_utc
+    today = end_utc
     channels_to_report = [
         "ai-foundry-general-discussions",
         "ai-agents",
@@ -241,7 +259,7 @@ async def report_fix(interaction: discord.Interaction):
     for ch_name in channels_to_report:
         channel_obj = discord.utils.get(interaction.guild.text_channels, name=ch_name)
         if channel_obj:
-            async for message in channel_obj.history(limit=1000, after=date_range, oldest_first=True):
+            async for message in channel_obj.history(limit=1000, after=date_range, before=today, oldest_first=True):
                 all_messages.append({
                     'channel': ch_name,
                     'author': message.author.name,
@@ -300,6 +318,20 @@ async def report_fix(interaction: discord.Interaction):
         if e.response.status_code == 429:
             await interaction.followup.send("Rate limit exceeded. Please try again later.", ephemeral=True)
             await asyncio.sleep(60)
+
+def get_static_range(window_days: int):
+    """
+    Returns (start_datetime, end_datetime) in UTC for a fixed window ending at this week's Monday 8AM PST,
+    and starting window_days before that.
+    """
+    now_utc = datetime.now(timezone.utc)
+    now_pst = now_utc.astimezone(ZoneInfo("America/Los_Angeles"))
+    # weekday(): Monday=0
+    monday_pst = now_pst - timedelta(days=now_pst.weekday())
+    anchor_pst = monday_pst.replace(hour=8, minute=0, second=0, microsecond=0)
+    anchor_utc = anchor_pst.astimezone(timezone.utc)
+    start_utc = anchor_utc - timedelta(days=window_days)
+    return start_utc, anchor_utc
 
 # Scheduled background task for daily sentiment analysis
 # @tasks.loop(weeks=1)
