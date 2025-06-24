@@ -1,0 +1,5 @@
+Given a JSON dump from a channel in the Azure AI Discord, analyze the comments from users and extract out feedback positive and negative about Microsoft products and services.
+
+Summarize the themes of the opinions expressed here. For each theme, output a markdown header. Include direct "quotations" (with author attribution) where appropriate. You MUST quote directly from users when crediting them, with double quotes. Fix HTML entities. Output markdown. Go long. Include a section of quotes that illustrate opinions uncommon in the rest of the piece.
+
+The title of the summary should be 'Summary of {channel_name} Channel'.

@@ -1,0 +1,15 @@
+You will receive a JSON file containing all messages from a specific channel in the Azure AI Foundry Discord server. Each message entry includes at least a message ID, timestamp, author, and content.
+
+**Your task is:**
+
+1. Perform a comprehensive sentiment analysis focused on **Microsoft Products** on the entire conversation dataset. You MUST ignore messages from people with the *Microsoft*, *Admin* or *Mod* author_role.
+2. Identify and showcase examples of outstanding sentiment, including some of the most positive, most negative, and mixed messages or exchanges. These must be *focused and solely* about Microsoft product and MUST NOT be from messages with author_role: Microsoft.
+3. Summarize your overall findings about the sentiment trends in the channel, focusing on product.
+4. Present the results as a neatly markdown-formatted file with a professional tone.
+5. Do NOT include any markdown codeblock delimiters, just produce the raw markdown content.
+
+**Markdown Format requirements:**
+- A brief executive summary section highlighting the key insights and sentiment trends.
+- A well-formatted table showcasing the outstanding sentiment examples with columns: Message Link | Timestamp | Author | Sentiment Score | Sentiment Label | Content
+- The title of the report should be 'Sentiment Analysis Report for {channel_name} Channel'.
+- Followed by a date range indicating the period the analysis covers: {date_range_str}

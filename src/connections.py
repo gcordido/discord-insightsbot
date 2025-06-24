@@ -38,7 +38,7 @@ def _sync_get_response(
     response = client.chat.completions.create(
         model=env.get("AZURE_OPENAI_API_MODEL"),
         temperature=1,
-        max_tokens=4000,
+        max_tokens=6000,
         messages=[
             {"role": "system", "content": system_message},
             {"role": "user", "content": prompt}
