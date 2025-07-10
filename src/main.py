@@ -13,6 +13,9 @@ import os
 from pathlib import Path
 from discord import File
 from sentiment import score_messages, summarize_scores
+from azure.storage.blob import BlobServiceClient
+from azure.core.exceptions import ResourceExistsError
+import logging
 
 # Directory for all generated output files
 GENERATED_DIR = os.path.join(os.getcwd(), "generated_files")
@@ -22,22 +25,57 @@ load_dotenv("./.env")
 discord_channel = env.get("DISCORD_CHANNEL")
 discord_guild = env.get("DISCORD_GUILD")
 discord_token = env.get("DISCORD_TOKEN")
+azure_conn_str = env.get("AZURE_STORAGE_CONNECTION_STRING")
+azure_container = env.get("AZURE_STORAGE_CONTAINER_NAME")
+azure_blob_name = env.get("AZURE_STORAGE_BLOB_NAME", "bot.log")
 INSIGHTS_CHANNEL_NAME = "insights"  # only allow commands in this channel
 
 class Client(commands.Bot):
     async def on_ready(self):
         print(f'Logged on as {self.user}!')
-        
+        # Sync slash commands
         try:
             guild = discord.Object(id=discord_channel)
             synced = await self.tree.sync(guild=guild)
             print(f'Synced {len(synced)} commands to {guild.id}')
+        except Exception as e:
+            print(f'Command sync failed: {e}')
+
+        # Initialize OpenAI client
+        try:
             self.azure_client = create_client()
             print('OpenAI client created successfully')
-            # sentiment_task.start()  # commented out because sentiment_task is not defined
         except Exception as e:
-            print(f'Failed to sync commands: {e}')
-        
+            print(f'OpenAI client init failed: {e}')
+
+        # Setup Azure Append Blob for logging, if configured
+        if azure_conn_str and azure_container:
+            try:
+                # Attempt to parse connection string and init append blob
+                blob_service = BlobServiceClient.from_connection_string(azure_conn_str)
+                container_client = blob_service.get_container_client(azure_container)
+                try:
+                    container_client.create_container()
+                except ResourceExistsError:
+                    pass
+                self.append_blob_client = container_client.get_append_blob_client(azure_blob_name)
+                try:
+                    self.append_blob_client.create_append_blob()
+                except ResourceExistsError:
+                    pass
+                print('Azure blob logging initialized')
+            except ValueError:
+                print('Skipping Azure blob logging due to invalid connection string')
+            except Exception as e:
+                print(f'Azure blob logging initialization failed: {e}')
+        else:
+            print('Skipping Azure blob logging: missing STORAGE_CONNECTION_STRING or CONTAINER_NAME')
+
+    async def log_to_blob(self, message: str):
+        """Append a log message to the Azure append blob."""
+        loop = asyncio.get_event_loop()
+        await loop.run_in_executor(None, lambda: self.append_blob_client.append_block(message.encode('utf-8')))
+
 intents = discord.Intents.default()
 intents.message_content = True
 intents.members = True
@@ -46,8 +84,8 @@ client = Client(command_prefix="!", intents=intents)
 GUILD_ID = discord.Object(id=discord_channel)
 
 @client.tree.command(name='getmessages', description='Get messages from a channel in a JSON format', guild=GUILD_ID)
-@app_commands.describe(target="Channel to retrieve messages from", days="How many days back to include (default: 60)")
-async def getMessages(interaction: discord.Interaction, target: discord.TextChannel, days: int = 60):
+@app_commands.describe(target="Channel to retrieve messages from", date_range="Optional date range 'MM-DD-YYYY to MM-DD-YYYY' (e.g., '06-01-2025 to 06-30-2025')")
+async def getMessages(interaction: discord.Interaction, target: discord.TextChannel, date_range: str = None):
     # restrict usage to #insights channel
     if interaction.channel.name.lower() != INSIGHTS_CHANNEL_NAME:
         await interaction.response.send_message(f"This command can only be used in #{INSIGHTS_CHANNEL_NAME}.", ephemeral=True)
@@ -60,12 +98,23 @@ async def getMessages(interaction: discord.Interaction, target: discord.TextChan
     await interaction.response.defer(ephemeral=True, thinking=True)
 
     today = datetime.now(timezone.utc)
-    start_date = today - timedelta(days=days)
-    today_str = today.strftime("%Y-%m-%d")
+    # Determine start and end based on optional date_range or default 60 days
+    if date_range:
+        try:
+            start_str, end_str = date_range.split(" to ")
+            start_date = datetime.strptime(start_str.strip(), "%m-%d-%Y").replace(tzinfo=timezone.utc)
+            end_date = datetime.strptime(end_str.strip(), "%m-%d-%Y").replace(tzinfo=timezone.utc).replace(hour=23, minute=59, second=59)
+        except ValueError:
+            await interaction.followup.send("Invalid date range format. Use 'MM-DD-YYYY to MM-DD-YYYY'", ephemeral=True)
+            return
+    else:
+        start_date = today - timedelta(days=60)
+        end_date = today
+    today_str = end_date.strftime("%Y-%m-%d")
 
     channel = target
     messages = []
-    async for message in channel.history(limit=1000, after=start_date, oldest_first=True):
+    async for message in channel.history(limit=1000, after=start_date, before=end_date, oldest_first=True):
                 messages.append({
             'author': message.author.name,
             'content': message.content,
@@ -80,9 +129,9 @@ async def getMessages(interaction: discord.Interaction, target: discord.TextChan
     
     await interaction.followup.send(content='Here is your JSON file:', file=discord.File(file_path), ephemeral=True)
 
-@client.tree.command(name='summarize', description='Summarize messages from the last 2 months in a channel', guild=GUILD_ID)
-@app_commands.describe(target="Channel to summarize", days="How many days back to include (default: 60)")
-async def summarize(interaction: discord.Interaction, target: discord.TextChannel, days: int = 60):
+@client.tree.command(name='summarize', description='Summarize messages in a channel over a date range', guild=GUILD_ID)
+@app_commands.describe(target="Channel to summarize", date_range="Optional date range in format 'MM-DD-YYYY to MM-DD-YYYY' (e.g., '06-01-2025 to 06-30-2025')")
+async def summarize(interaction: discord.Interaction, target: discord.TextChannel, date_range: str = None):
     # restrict usage to #insights channel
     if interaction.channel.name.lower() != INSIGHTS_CHANNEL_NAME:
         await interaction.response.send_message(f"This command can only be used in #{INSIGHTS_CHANNEL_NAME}.", ephemeral=True)
@@ -92,13 +141,24 @@ async def summarize(interaction: discord.Interaction, target: discord.TextChanne
         return
 
     today = datetime.now(timezone.utc)
-    date_range = today - timedelta(days=days)
+    # Determine start/end based on optional date_range or default 60 days
+    if date_range:
+        try:
+            start_str, end_str = date_range.split(" to ")
+            start_date = datetime.strptime(start_str.strip(), "%m-%d-%Y").replace(tzinfo=timezone.utc)
+            end_date = datetime.strptime(end_str.strip(), "%m-%d-%Y").replace(tzinfo=timezone.utc).replace(hour=23, minute=59, second=59)
+        except ValueError:
+            await interaction.followup.send("Invalid date range format. Use 'MM-DD-YYYY to MM-DD-YYYY'", ephemeral=True)
+            return
+    else:
+        start_date = today - timedelta(days=60)
+        end_date = today
 
     channel = target
     channel_name = channel.name
     messages = []
     
-    async for message in channel.history(limit=1000, after=date_range, oldest_first=True):
+    async for message in channel.history(limit=1000, after=start_date, before=end_date, oldest_first=True):
         messages.append({'author': message.author.name, 'content': message.content})
 
     sys_path = Path(__file__).parent / "sys_messages" / "summarize.txt"
@@ -124,9 +184,9 @@ async def summarize(interaction: discord.Interaction, target: discord.TextChanne
             await interaction.followup.send(f"An error occurred: {e}", ephemeral=True)
             return
         
-@client.tree.command(name='analyze', description='Creates a Sentiment Analysis report for messages from the last N days in a channel', guild=GUILD_ID)
-@app_commands.describe(target="Channel to analyze", days="How many days back to include (default: 60)")
-async def analyze(interaction: discord.Interaction, target: discord.TextChannel, days: int = 60):  # allow choosing a channel and custom range
+@client.tree.command(name='analyze', description='Creates a Sentiment Analysis report for messages over a date range in a channel', guild=GUILD_ID)
+@app_commands.describe(target="Channel to analyze", date_range="Optional date range in format 'MM-DD-YYYY to MM-DD-YYYY'")
+async def analyze(interaction: discord.Interaction, target: discord.TextChannel, date_range: str = None):  # allow choosing a channel and custom range
     # restrict slash invocation to #insights channel
     if interaction.channel.name.lower() != INSIGHTS_CHANNEL_NAME:
         await interaction.response.send_message(f"This command can only be used in #{INSIGHTS_CHANNEL_NAME}.", ephemeral=True)
@@ -136,23 +196,27 @@ async def analyze(interaction: discord.Interaction, target: discord.TextChannel,
         return
 
     today = datetime.now(timezone.utc)
-    date_range = today - timedelta(days=days)
-    #create a variable for easily read date range, in the format of "April 1, 2024 - June 1, 2024" as an example
-    date_range_str = f"{date_range.strftime('%B %d, %Y')} - {today.strftime('%B %d, %Y')}"
+    # Determine start and end based on optional date_range or default 60 days
+    if date_range:
+        try:
+            start_str, end_str = date_range.split(" to ")
+            start_date = datetime.strptime(start_str.strip(), "%m-%d-%Y").replace(tzinfo=timezone.utc)
+            end_date = datetime.strptime(end_str.strip(), "%m-%d-%Y").replace(tzinfo=timezone.utc).replace(hour=23, minute=59, second=59)
+        except ValueError:
+            await interaction.followup.send("Invalid date range format. Use 'MM-DD-YYYY to MM-DD-YYYY'", ephemeral=True)
+            return
+    else:
+        start_date = today - timedelta(days=60)
+        end_date = today
+    # human-friendly date range string
+    date_range_str = f"{start_date.strftime('%B %d, %Y')} - {end_date.strftime('%B %d, %Y')}"
 
     channel = target  # use the passed‐in channel
     channel_name = channel.name
     messages = []
     
-    async for message in channel.history(limit=1000, after=date_range, oldest_first=True):
-        messages.append({
-            'author': message.author.name,
-            'content': message.content,
-            'link': message.jump_url,
-            'author_role': str(getattr(message.author, 'top_role', 'None'))  # safe member role
-        })
-
-    
+    async for message in channel.history(limit=1000, after=start_date, before=end_date, oldest_first=True):
+        messages.append({'author': message.author.name, 'content': message.content})
 
     sys_path = Path(__file__).parent / "sys_messages" / "analyze.txt"
     sys_message = sys_path.read_text().format(channel_name=channel_name, date_range_str=date_range_str)
@@ -187,9 +251,9 @@ async def analyze(interaction: discord.Interaction, target: discord.TextChannel,
             await asyncio.sleep(60)
 
 
-@client.tree.command(name='sentiment', description='Generates a sentiment analysis report for messages from the last 2 months in a channel', guild=GUILD_ID)
-@app_commands.describe(target="Channel to analyze", days="How many days back to include (default: 60)")
-async def get_sentiment(interaction: discord.Interaction, target: discord.TextChannel, days: int = 60):
+@client.tree.command(name='sentiment', description='Generates a sentiment analysis report over a date range in a channel', guild=GUILD_ID)
+@app_commands.describe(target="Channel to analyze", date_range="Optional date range in format 'MM-DD-YYYY to MM-DD-YYYY'")
+async def get_sentiment(interaction: discord.Interaction, target: discord.TextChannel, date_range: str = None):
     # restrict usage to #insights channel
     if interaction.channel.name.lower() != INSIGHTS_CHANNEL_NAME:
         await interaction.response.send_message(f"This command can only be used in #{INSIGHTS_CHANNEL_NAME}.", ephemeral=True)
@@ -199,13 +263,24 @@ async def get_sentiment(interaction: discord.Interaction, target: discord.TextCh
         return
 
     today = datetime.now(timezone.utc)
-    date_range = today - timedelta(days=days)
+    # Determine start/end based on optional date_range or default 60 days
+    if date_range:
+        try:
+            start_str, end_str = date_range.split(" to ")
+            start_date = datetime.strptime(start_str.strip(), "%m-%d-%Y").replace(tzinfo=timezone.utc)
+            end_date = datetime.strptime(end_str.strip(), "%m-%d-%Y").replace(tzinfo=timezone.utc).replace(hour=23, minute=59, second=59)
+        except ValueError:
+            await interaction.followup.send("Invalid date range format. Use 'MM-DD-YYYY to MM-DD-YYYY'", ephemeral=True)
+            return
+    else:
+        start_date = today - timedelta(days=60)
+        end_date = today
 
     channel = target  # use the passed‐in channel
     channel_name = channel.name
     messages = []
     # gather messages from the specified channel, then run score_messages over them
-    async for message in channel.history(limit=1000, after=date_range, oldest_first=True):
+    async for message in channel.history(limit=1000, after=start_date, before=end_date, oldest_first=True):
         messages.append({
             'author': message.author.name,
             'content': message.content,
@@ -232,7 +307,8 @@ async def get_sentiment(interaction: discord.Interaction, target: discord.TextCh
 
 
 @client.tree.command(name='new_report', description='Generates a sentiment analysis report for a group of channels', guild=GUILD_ID)
-async def report_fix(interaction: discord.Interaction):
+@app_commands.describe(date_range="Optional date range in format 'MM-DD-YYYY to MM-DD-YYYY' (e.g., '06-01-2025 to 06-30-2025')")
+async def report_fix(interaction: discord.Interaction, date_range: str = None):
     # restrict usage to #insights channel
     if interaction.channel.name.lower() != INSIGHTS_CHANNEL_NAME:
         await interaction.response.send_message(f"This command can only be used in #{INSIGHTS_CHANNEL_NAME}.", ephemeral=True)
@@ -244,12 +320,27 @@ async def report_fix(interaction: discord.Interaction):
     # acknowledge the interaction immediately to avoid expiration
     await interaction.response.defer(ephemeral=True, thinking=True)
 
-    # static weekly window for report: from this week's Monday 8AM PST minus 14 days to Monday 8AM PST
-    start_utc, end_utc = get_static_range(14)
-    date_range = start_utc
+    # Parse date range if provided, otherwise use default static range
+    if date_range:
+        try:
+            # Parse the date range string "MM-DD-YYYY to MM-DD-YYYY"
+            start_str, end_str = date_range.split(" to ")
+            start_date = datetime.strptime(start_str.strip(), "%m-%d-%Y").replace(tzinfo=timezone.utc)
+            end_date = datetime.strptime(end_str.strip(), "%m-%d-%Y").replace(tzinfo=timezone.utc)
+            # Make end_date inclusive by setting to end of day
+            end_date = end_date.replace(hour=23, minute=59, second=59)
+            start_utc, end_utc = start_date, end_date
+        except ValueError:
+            await interaction.followup.send("Invalid date range format. Use 'MM-DD-YYYY to MM-DD-YYYY' (e.g., '06-01-2025 to 06-30-2025')", ephemeral=True)
+            return
+    else:
+        # static weekly window for report: from this week's Monday 8AM PST minus 14 days to Monday 8AM PST
+        start_utc, end_utc = get_static_range(14)
+    
+    date_range_start = start_utc
     today = end_utc
     channels_to_report = [
-        "ai-foundry-general-discussions",
+        "ai-foundry-general-discussion",
         "ai-agents",
         "foundry-local",
         "sk-dotnet",
@@ -259,7 +350,7 @@ async def report_fix(interaction: discord.Interaction):
     for ch_name in channels_to_report:
         channel_obj = discord.utils.get(interaction.guild.text_channels, name=ch_name)
         if channel_obj:
-            async for message in channel_obj.history(limit=1000, after=date_range, before=today, oldest_first=True):
+            async for message in channel_obj.history(limit=1000, after=date_range_start, before=today, oldest_first=True):
                 all_messages.append({
                     'channel': ch_name,
                     'author': message.author.name,
@@ -299,7 +390,7 @@ async def report_fix(interaction: discord.Interaction):
             system_message=prompts["opportunities"]
         )
         # Build full report content
-        date_range_str = f"{date_range.strftime('%Y-%m-%d')} - {today.strftime('%Y-%m-%d')}"
+        date_range_str = f"{date_range_start.strftime('%Y-%m-%d')} - {today.strftime('%Y-%m-%d')}"
         title = "# Azure AI Foundry Discord Pulse Report\n\n"
         subheader = f"**Date Range:** {date_range_str}\n\n"
         content = (
@@ -333,46 +424,69 @@ def get_static_range(window_days: int):
     start_utc = anchor_utc - timedelta(days=window_days)
     return start_utc, anchor_utc
 
-# Scheduled background task for daily sentiment analysis
-# @tasks.loop(weeks=1)
-# async def sentiment_task():
-#     await client.wait_until_ready()
-#     # gather messages from the same channels as report and cat-report
-#     channels_to_report = [
-#         "ai-foundry-general-discussions",
-#         "ai-agents",
-#         "foundry-local",
-#         "sk-dotnet",
-#         "sk-python"
-#     ]
-#     do not use now
-#     today = datetime.now(timezone.utc)
-#     date_range = today - timedelta(days=7)
-#     all_messages = []
-#     for ch_name in channels_to_report:
-#         chan = discord.utils.get(client.get_all_channels(), name=ch_name)
-#         if not chan:
-#             print(f"Channel {ch_name} not found.")
-#             continue
-#         async for message in chan.history(limit=1000, after=date_range, oldest_first=True):
-#             all_messages.append({
-#                 'channel': ch_name,
-#                 'author': message.author.name,
-#                 'content': message.content,
-#                 'link': message.jump_url,
-#                 'timestamp': message.created_at.isoformat()
-#             })
-#     sys_message = (
-#         "You will receive a JSON array of message entries from multiple channels. For each entry, output a JSON object with fields: 'channel', 'link', 'timestamp', 'author', 'sentiment_score' where sentiment_score is between -1 (negative) and 1 (positive). Respond with a JSON array only."
-#     )
-#     try:
-#         response = await get_response(client.azure_client, prompt=json.dumps(all_messages), system_message=sys_message)
-#         sentiment_data = json.loads(response)
-#         file_name = f"daily_sentiment_{today.strftime('%Y-%m-%d')}.json"
-#         with open(file_name, 'w', encoding='utf-8') as f:
-#             json.dump(sentiment_data, f, ensure_ascii=False, indent=4)
-#         print(f"Saved sentiment data to {file_name}")
-#     except Exception as e:
-#         print(f"Sentiment task failed: {e}")
+# helper to run new_report logic without interaction
+async def generate_new_report():
+    start_utc, end_utc = get_static_range(14)
+    date_range = start_utc
+    today = end_utc
+    channels_to_report = [
+        "ai-foundry-general-discussion",
+        "ai-agents",
+        "foundry-local",
+        "sk-dotnet",
+        "sk-python"
+    ]
+    all_messages = []
+    for ch_name in channels_to_report:
+        chan = discord.utils.get(client.get_all_channels(), name=ch_name)
+        if not chan:
+            print(f"Channel {ch_name} not found.")
+            continue
+        async for message in chan.history(limit=1000, after=date_range, before=today, oldest_first=True):
+            all_messages.append({
+                'channel': ch_name,
+                'author': message.author.name,
+                'content': message.content,
+                'link': message.jump_url,
+                'author_role': str(getattr(message.author, 'top_role', 'None'))
+            })
+    scored_messages = await score_messages(client.azure_client, all_messages)
+    stats = summarize_scores(scored_messages)
+    prompts = json.loads((Path(__file__).parent / "sys_messages" / "new_report.txt").read_text())
+    # generate sections
+    key_takeaways = await get_response(client.azure_client, prompt=json.dumps(all_messages), system_message=prompts["key_takeaways"])
+    sentiment_sys = prompts["sentiment_summary"].format(**stats)
+    sentiment_summary = await get_response(client.azure_client, prompt=json.dumps(scored_messages), system_message=sentiment_sys)
+    opportunities = await get_response(client.azure_client, prompt=json.dumps(all_messages), system_message=prompts["opportunities"])
+    # assemble content
+    date_range_str = f"{date_range.strftime('%Y-%m-%d')} - {today.strftime('%Y-%m-%d')}"
+    title = "# Azure AI Foundry Discord Pulse Report\n\n"
+    subheader = f"**Date Range:** {date_range_str}\n\n"
+    content = (
+        title + subheader + key_takeaways + "\n\n" +
+        "## Sentiment Breakdown\n" +
+        f"Positive: {stats['positive_pct']:.1f}%, Negative: {stats['negative_pct']:.1f}%, Neutral: {stats['neutral_pct']:.1f}%\n\n" +
+        sentiment_summary + "\n\n" + opportunities
+    )
+    file_name = f"automated_report-{datetime.now(timezone.utc).strftime('%Y-%m-%d_%Hh%M%S')}.md"
+    file_path = os.path.join(GENERATED_DIR, file_name)
+    with open(file_path, mode='w', encoding='utf-8') as f:
+        f.write(content)
+    print(f"[Scheduler] Generated report: {file_path}")
+
+# background task every 30 seconds
+@tasks.loop(seconds=180)
+async def report_task():
+    await client.wait_until_ready()
+    await generate_new_report()
+
+@client.before_invoke
+async def log_invocation(ctx):
+    user = f"{ctx.author.name}#{ctx.author.discriminator}"
+    cmd = ctx.command.qualified_name
+    timestamp = datetime.now(timezone.utc).isoformat()
+    log_line = f"{timestamp} {user} → {cmd}\n"
+    logging.info(log_line)
+    await client.log_to_blob(log_line)
 
 client.run(discord_token)
