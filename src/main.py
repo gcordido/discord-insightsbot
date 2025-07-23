@@ -31,6 +31,10 @@ azure_blob_name = env.get("AZURE_STORAGE_BLOB_NAME", "bot.log")
 INSIGHTS_CHANNEL_NAME = "insights"  # only allow commands in this channel
 
 class Client(commands.Bot):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.append_blob_client = None
+        
     async def on_ready(self):
         print(f'Logged on as {self.user}!')
         # Sync slash commands
@@ -48,33 +52,48 @@ class Client(commands.Bot):
         except Exception as e:
             print(f'OpenAI client init failed: {e}')
 
-        # Setup Azure Append Blob for logging, if configured
+        # Setup Azure Append Blob for logging in background to avoid blocking
         if azure_conn_str and azure_container:
-            try:
-                # Attempt to parse connection string and init append blob
-                blob_service = BlobServiceClient.from_connection_string(azure_conn_str)
-                container_client = blob_service.get_container_client(azure_container)
-                try:
-                    container_client.create_container()
-                except ResourceExistsError:
-                    pass
-                self.append_blob_client = container_client.get_append_blob_client(azure_blob_name)
-                try:
-                    self.append_blob_client.create_append_blob()
-                except ResourceExistsError:
-                    pass
-                print('Azure blob logging initialized')
-            except ValueError:
-                print('Skipping Azure blob logging due to invalid connection string')
-            except Exception as e:
-                print(f'Azure blob logging initialization failed: {e}')
+            asyncio.create_task(self._init_azure_blob())
         else:
             print('Skipping Azure blob logging: missing STORAGE_CONNECTION_STRING or CONTAINER_NAME')
+    
+    async def _init_azure_blob(self):
+        """Initialize Azure Blob Storage in background to avoid blocking the event loop"""
+        try:
+            loop = asyncio.get_event_loop()
+            # Run Azure initialization in executor to avoid blocking
+            await loop.run_in_executor(None, self._setup_azure_blob)
+            print('Azure blob logging initialized')
+        except ValueError:
+            print('Skipping Azure blob logging due to invalid connection string')
+        except Exception as e:
+            print(f'Azure blob logging initialization failed: {e}')
+    
+    def _setup_azure_blob(self):
+        """Synchronous Azure Blob setup to be run in executor"""
+        blob_service = BlobServiceClient.from_connection_string(azure_conn_str)
+        container_client = blob_service.get_container_client(azure_container)
+        try:
+            container_client.create_container()
+        except ResourceExistsError:
+            pass
+        self.append_blob_client = container_client.get_append_blob_client(azure_blob_name)
+        try:
+            self.append_blob_client.create_append_blob()
+        except ResourceExistsError:
+            pass
 
     async def log_to_blob(self, message: str):
         """Append a log message to the Azure append blob."""
-        loop = asyncio.get_event_loop()
-        await loop.run_in_executor(None, lambda: self.append_blob_client.append_block(message.encode('utf-8')))
+        if self.append_blob_client is None:
+            print("Azure blob client not initialized, skipping log")
+            return
+        try:
+            loop = asyncio.get_event_loop()
+            await loop.run_in_executor(None, lambda: self.append_blob_client.append_block(message.encode('utf-8')))
+        except Exception as e:
+            print(f"Failed to log to blob: {e}")
 
 intents = discord.Intents.default()
 intents.message_content = True
@@ -474,19 +493,19 @@ async def generate_new_report():
         f.write(content)
     print(f"[Scheduler] Generated report: {file_path}")
 
-# background task every 30 seconds
-@tasks.loop(seconds=180)
-async def report_task():
-    await client.wait_until_ready()
-    await generate_new_report()
+# # background task every 30 seconds
+# @tasks.loop(seconds=180)
+# async def report_task():
+#     await client.wait_until_ready()
+#     await generate_new_report()
 
-@client.before_invoke
-async def log_invocation(ctx):
-    user = f"{ctx.author.name}#{ctx.author.discriminator}"
-    cmd = ctx.command.qualified_name
-    timestamp = datetime.now(timezone.utc).isoformat()
-    log_line = f"{timestamp} {user} → {cmd}\n"
-    logging.info(log_line)
-    await client.log_to_blob(log_line)
+# @client.before_invoke
+# async def log_invocation(ctx):
+#     user = f"{ctx.author.name}#{ctx.author.discriminator}"
+#     cmd = ctx.command.qualified_name
+#     timestamp = datetime.now(timezone.utc).isoformat()
+#     log_line = f"{timestamp} {user} → {cmd}\n"
+#     logging.info(log_line)
+#     await client.log_to_blob(log_line)
 
 client.run(discord_token)
