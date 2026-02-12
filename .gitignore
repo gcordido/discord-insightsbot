@@ -1,4 +1,20 @@
+# Environment / secrets
 .env
-/.venv
+.env.*
 
+# Python
+/.venv
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Generated output
 /generated_files
+
+# OS files
+.DS_Store
+
+# IDE
+.vscode/
+.idea/
