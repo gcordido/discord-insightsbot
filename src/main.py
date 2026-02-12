@@ -11,10 +11,11 @@ from os import environ as env
 from dotenv import load_dotenv
 from discord import app_commands
 import os
+from io import BytesIO
 from pathlib import Path
 from discord import File
 from sentiment import score_messages, summarize_scores
-from azure.storage.blob import BlobServiceClient
+from azure.storage.blob import BlobServiceClient, ContainerClient
 from azure.core.exceptions import ResourceExistsError
 import logging
 from openai import BadRequestError
@@ -27,18 +28,16 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# Directory for all generated output files
-GENERATED_DIR = Path(__file__).resolve().parent.parent / "generated_files"
-GENERATED_DIR.mkdir(exist_ok=True)
-
 load_dotenv()
 discord_guild_id = env.get("DISCORD_GUILD")
 discord_token = env.get("DISCORD_TOKEN")
 azure_conn_str = env.get("AZURE_STORAGE_CONNECTION_STRING")
 azure_container = env.get("AZURE_STORAGE_CONTAINER_NAME")
-azure_blob_name = env.get("AZURE_STORAGE_BLOB_NAME", "bot.log")
 HEALTH_PORT = int(env.get("HEALTH_PORT", "5000"))
 INSIGHTS_CHANNEL_NAME = "insights"
+
+# Module-level blob container client (initialized in Client.on_ready)
+_container_client: ContainerClient | None = None
 
 REPORT_CHANNELS = [
     "foundry-general-discussion",
@@ -95,20 +94,25 @@ async def check_permissions(interaction: discord.Interaction) -> bool:
     return True
 
 
-def write_output(filename: str, content: str, as_json: bool = False) -> Path:
-    """Write content to GENERATED_DIR and return the file path."""
-    file_path = GENERATED_DIR / filename
-    with open(file_path, mode='w', encoding='utf-8') as f:
-        if as_json:
-            json.dump(content, f, ensure_ascii=False, indent=4)
-        else:
-            f.write(content)
-    return file_path
+def write_output(filename: str, content: str, as_json: bool = False) -> discord.File:
+    """Serialize content, upload to Azure Blob Storage, and return a discord.File for sending."""
+    data = json.dumps(content, ensure_ascii=False, indent=4) if as_json else content
+    blob_bytes = data.encode('utf-8')
+
+    if _container_client is not None:
+        try:
+            _container_client.upload_blob(filename, blob_bytes, overwrite=True)
+            logger.info(f"Uploaded {filename} to blob storage ({len(blob_bytes)} bytes)")
+        except Exception as e:
+            logger.error(f"Failed to upload {filename} to blob storage: {e}")
+    else:
+        logger.warning(f"Blob storage not available; {filename} only sent to Discord")
+
+    return discord.File(BytesIO(blob_bytes), filename=filename)
 
 class Client(commands.Bot):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.append_blob_client = None
         self.health_app: web.Application | None = None
         self.health_runner: web.AppRunner | None = None
         self._is_ready = False
@@ -131,7 +135,7 @@ class Client(commands.Bot):
         if azure_conn_str and azure_container:
             asyncio.create_task(self._init_azure_blob())
         else:
-            logger.info('Skipping Azure blob logging: missing connection string or container name')
+            logger.info('Skipping Azure blob storage: missing connection string or container name')
 
         self._is_ready = True
         asyncio.create_task(self._start_health_server())
@@ -169,36 +173,23 @@ class Client(commands.Bot):
         try:
             loop = asyncio.get_event_loop()
             await loop.run_in_executor(None, self._setup_azure_blob)
-            logger.info('Azure blob logging initialized')
+            logger.info('Azure blob storage initialized')
         except ValueError:
-            logger.warning('Skipping Azure blob logging due to invalid connection string')
+            logger.warning('Skipping Azure blob storage due to invalid connection string')
         except Exception as e:
-            logger.error(f'Azure blob logging initialization failed: {e}')
+            logger.error(f'Azure blob storage initialization failed: {e}')
     
     def _setup_azure_blob(self):
         """Synchronous Azure Blob setup to be run in executor"""
+        global _container_client
         blob_service = BlobServiceClient.from_connection_string(azure_conn_str)
         container_client = blob_service.get_container_client(azure_container)
         try:
             container_client.create_container()
         except ResourceExistsError:
             pass
-        self.append_blob_client = container_client.get_append_blob_client(azure_blob_name)
-        try:
-            self.append_blob_client.create_append_blob()
-        except ResourceExistsError:
-            pass
-
-    async def log_to_blob(self, message: str):
-        """Append a log message to the Azure append blob."""
-        if self.append_blob_client is None:
-            logger.debug("Azure blob client not initialized, skipping log")
-            return
-        try:
-            loop = asyncio.get_event_loop()
-            await loop.run_in_executor(None, lambda: self.append_blob_client.append_block(message.encode('utf-8')))
-        except Exception as e:
-            logger.error(f"Failed to log to blob: {e}")
+        _container_client = container_client
+        logger.info(f'Connected to container: {azure_container}')
 
 intents = discord.Intents.default()
 intents.message_content = True
@@ -226,9 +217,9 @@ async def getMessages(interaction: discord.Interaction, target: discord.TextChan
     messages = await fetch_channel_messages(target, start_date, end_date, include_links=True)
     
     file_name = f'messages-{target.name}{end_date.strftime("%Y-%m-%d")}.json'
-    file_path = write_output(file_name, messages, as_json=True)
+    output_file = write_output(file_name, messages, as_json=True)
     
-    await interaction.followup.send(content='Here is your JSON file:', file=discord.File(file_path), ephemeral=True)
+    await interaction.followup.send(content='Here is your JSON file:', file=output_file, ephemeral=True)
 
 @client.tree.command(name='summarize', description='Summarize messages in a channel over a date range', guild=GUILD_ID)
 @app_commands.describe(target="Channel to summarize", date_range="Optional date range in format 'MM-DD-YYYY to MM-DD-YYYY' (e.g., '06-01-2025 to 06-30-2025')")
@@ -274,9 +265,9 @@ async def summarize(interaction: discord.Interaction, target: discord.TextChanne
             return
         
         file_name = f'summary-{channel_name}{end_date.strftime("%Y-%m-%d")}.md'
-        file_path = write_output(file_name, response)
+        output_file = write_output(file_name, response)
         
-        await interaction.followup.send(content='Here is your markdown file:', file=discord.File(file_path), ephemeral=True)
+        await interaction.followup.send(content='Here is your markdown file:', file=output_file, ephemeral=True)
     except httpx.HTTPStatusError as e:
         logger.error(f"HTTP error during summarize: {e}")
         await interaction.followup.send(f"An error occurred: {e}", ephemeral=True)
@@ -319,8 +310,8 @@ async def analyze(interaction: discord.Interaction, target: discord.TextChannel,
         )
         content = breakdown + response
         file_name = f'analysis-{channel_name}{end_date.strftime("%Y-%m-%d")}.md'
-        file_path = write_output(file_name, content)
-        await interaction.followup.send(content='Here is your markdown file:', file=discord.File(file_path), ephemeral=True)
+        output_file = write_output(file_name, content)
+        await interaction.followup.send(content='Here is your markdown file:', file=output_file, ephemeral=True)
     except httpx.HTTPStatusError as e:
         logger.error(f"HTTP error during analyze: {e}")
         await interaction.followup.send(f"An error occurred: {e}", ephemeral=True)
@@ -347,8 +338,8 @@ async def get_sentiment(interaction: discord.Interaction, target: discord.TextCh
         scored_messages = await score_messages(client.azure_client, messages)
 
         file_name = f'sentiment-{target.name}{end_date.strftime("%Y-%m-%d")}.json'
-        file_path = write_output(file_name, scored_messages, as_json=True)
-        await interaction.followup.send(content='Here is your sentiment-scored JSON file:', file=discord.File(file_path), ephemeral=True)
+        output_file = write_output(file_name, scored_messages, as_json=True)
+        await interaction.followup.send(content='Here is your sentiment-scored JSON file:', file=output_file, ephemeral=True)
     except httpx.HTTPStatusError as e:
         logger.error(f"HTTP error during sentiment: {e}")
         await interaction.followup.send(f"An error occurred: {e}", ephemeral=True)
@@ -377,8 +368,8 @@ async def report_fix(interaction: discord.Interaction, date_range: str = None):
             channels=REPORT_CHANNELS,
             guild=interaction.guild
         )
-        file_path = write_output(file_name, content)
-        await interaction.followup.send(content='Here is your report:', file=discord.File(file_path), ephemeral=True)
+        output_file = write_output(file_name, content)
+        await interaction.followup.send(content='Here is your report:', file=output_file, ephemeral=True)
     except BadRequestError as e:
         if "content_filter" in str(e) or "ResponsibleAIPolicyViolation" in str(e):
             await interaction.followup.send(
@@ -472,8 +463,8 @@ async def generate_new_report():
         client, start_utc, end_utc, channels=REPORT_CHANNELS
     )
     file_name = f"automated_report-{datetime.now(timezone.utc).strftime('%Y-%m-%d_%Hh%M%S')}.md"
-    file_path = write_output(file_name, content)
-    logger.info(f"[Scheduler] Generated report: {file_path}")
+    write_output(file_name, content)
+    logger.info(f"[Scheduler] Generated report: {file_name}")
 
 
 async def main():
