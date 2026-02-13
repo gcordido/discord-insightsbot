@@ -511,7 +511,6 @@ async def generate_new_report():
     content, file_name = await build_pulse_report(
         client, start_utc, end_utc, channels=REPORT_CHANNELS
     )
-    file_name = f"automated_report-{datetime.now(timezone.utc).strftime('%Y-%m-%d_%Hh%M%S')}.md"
     write_output(file_name, content)
     logger.info(f"[Scheduler] Generated report: {file_name}")
 
