@@ -398,11 +398,10 @@ async def get_sentiment(interaction: discord.Interaction, target: discord.TextCh
 @client.tree.command(name='new_report', description='Generates a sentiment analysis report for a group of channels', guild=GUILD_ID)
 @app_commands.describe(date_range="Optional date range in format 'MM-DD-YYYY to MM-DD-YYYY' (e.g., '06-01-2025 to 06-30-2025')")
 async def report_fix(interaction: discord.Interaction, date_range: str = None):
-    await interaction.response.defer(ephemeral=True, thinking=True)
-    
     if not await check_permissions(interaction):
         return
 
+    await interaction.response.defer(ephemeral=True, thinking=True)
     if date_range:
         try:
             start_utc, end_utc = parse_date_range(date_range)
