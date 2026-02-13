@@ -211,3 +211,82 @@ class TestScoreMessagesFiltering:
         with patch('sentiment.get_response', new_callable=AsyncMock):
             result = await score_messages(mock_client, msgs)
         assert len(result) == 0
+
+
+class TestFilterDesignMessages:
+    """Tests for filter_design_messages helper."""
+
+    @pytest.mark.asyncio
+    async def test_filters_microsoft_roles_before_ai(self):
+        from main import filter_design_messages
+        msgs = [
+            {'content': 'UI is broken', 'author_role': 'Microsoft'},
+            {'content': 'navigation is confusing', 'author_role': 'User'},
+        ]
+        mock_client = AsyncMock()
+        with patch('main.get_response', new_callable=AsyncMock, return_value='[{"content": "navigation is confusing", "author_role": "User"}]'):
+            result = await filter_design_messages(mock_client, msgs)
+        assert len(result) == 1
+        assert result[0]['content'] == 'navigation is confusing'
+
+    @pytest.mark.asyncio
+    async def test_filters_admin_roles(self):
+        from main import filter_design_messages
+        msgs = [
+            {'content': 'button misaligned', 'author_role': 'Admin'},
+            {'content': 'form is hard to use', 'author_role': 'Member'},
+        ]
+        mock_client = AsyncMock()
+        with patch('main.get_response', new_callable=AsyncMock, return_value='[{"content": "form is hard to use", "author_role": "Member"}]'):
+            result = await filter_design_messages(mock_client, msgs)
+        assert len(result) == 1
+        assert result[0]['content'] == 'form is hard to use'
+
+    @pytest.mark.asyncio
+    async def test_empty_input(self):
+        from main import filter_design_messages
+        mock_client = AsyncMock()
+        result = await filter_design_messages(mock_client, [])
+        assert result == []
+
+    @pytest.mark.asyncio
+    async def test_all_filtered_roles(self):
+        from main import filter_design_messages
+        msgs = [
+            {'content': 'msg1', 'author_role': 'Microsoft'},
+            {'content': 'msg2', 'author_role': 'Admin'},
+            {'content': 'msg3', 'author_role': 'Moderators'},
+        ]
+        mock_client = AsyncMock()
+        result = await filter_design_messages(mock_client, msgs)
+        assert result == []
+
+    @pytest.mark.asyncio
+    async def test_handles_batch_failure_gracefully(self):
+        from main import filter_design_messages
+        msgs = [{'content': f'msg{i}', 'author_role': 'User'} for i in range(30)]
+        mock_client = AsyncMock()
+        with patch('main.get_response', new_callable=AsyncMock, side_effect=[
+            '[{"content": "msg0", "author_role": "User"}]',
+            Exception("API error"),
+        ]):
+            result = await filter_design_messages(mock_client, msgs)
+        assert len(result) == 1
+
+    @pytest.mark.asyncio
+    async def test_handles_markdown_fenced_response(self):
+        from main import filter_design_messages
+        msgs = [{'content': 'icons too small', 'author_role': 'User'}]
+        mock_client = AsyncMock()
+        with patch('main.get_response', new_callable=AsyncMock, return_value='```json\n[{"content": "icons too small", "author_role": "User"}]\n```'):
+            result = await filter_design_messages(mock_client, msgs)
+        assert len(result) == 1
+
+    @pytest.mark.asyncio
+    async def test_no_design_messages_returns_empty(self):
+        from main import filter_design_messages
+        msgs = [{'content': 'how do I deploy?', 'author_role': 'User'}]
+        mock_client = AsyncMock()
+        with patch('main.get_response', new_callable=AsyncMock, return_value='[]'):
+            result = await filter_design_messages(mock_client, msgs)
+        assert result == []
