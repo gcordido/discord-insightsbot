@@ -54,9 +54,23 @@ def parse_date_range(date_range: str | None, default_days: int = 60) -> tuple[da
     """Parse 'MM-DD-YYYY to MM-DD-YYYY' string, or return a default window ending now."""
     now = datetime.now(timezone.utc)
     if date_range:
-        start_str, end_str = date_range.split(" to ")
-        start = datetime.strptime(start_str.strip(), "%m-%d-%Y").replace(tzinfo=timezone.utc)
-        end = datetime.strptime(end_str.strip(), "%m-%d-%Y").replace(tzinfo=timezone.utc).replace(hour=23, minute=59, second=59)
+        parts = date_range.split(" to ")
+        if len(parts) != 2:
+            raise ValueError(
+                "Invalid date range format. Expected 'MM-DD-YYYY to MM-DD-YYYY'."
+            )
+        start_str, end_str = (p.strip() for p in parts)
+        try:
+            start = datetime.strptime(start_str, "%m-%d-%Y").replace(tzinfo=timezone.utc)
+            end = (
+                datetime.strptime(end_str, "%m-%d-%Y")
+                .replace(tzinfo=timezone.utc)
+                .replace(hour=23, minute=59, second=59)
+            )
+        except ValueError as exc:
+            raise ValueError(
+                "Invalid date(s) in date range. Expected 'MM-DD-YYYY to MM-DD-YYYY'."
+            ) from exc
         return start, end
     return now - timedelta(days=default_days), now
 
