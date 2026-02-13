@@ -2,7 +2,7 @@
 import sys
 import os
 import pytest
-from datetime import datetime, timezone, timedelta
+from datetime import timezone
 from unittest.mock import AsyncMock, patch
 
 # Add src to path for imports
