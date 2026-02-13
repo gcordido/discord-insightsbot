@@ -237,7 +237,8 @@ class Client(commands.Bot):
         try:
             container_client.create_container()
         except ResourceExistsError:
-            pass
+            # Container already exists; proceed using the existing container.
+            logger.info(f'Container already exists, using existing container: {azure_container}')
         _container_client = container_client
         logger.info(f'Connected to container: {azure_container}')
 
