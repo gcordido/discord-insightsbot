@@ -108,21 +108,57 @@ async def check_permissions(interaction: discord.Interaction) -> bool:
     return True
 
 
+def _sanitize_blob_filename(filename: str) -> str:
+    """
+    Sanitize a filename for use as an Azure Blob name and Discord attachment.
+
+    - Removes directory components and path traversal segments.
+    - Restricts characters to alphanumerics plus '.', '_', and '-'.
+    - Strips leading/trailing dots.
+    - Ensures a non-empty name and truncates to a safe length.
+    """
+    # Drop any directory portion and trim whitespace
+    name = os.path.basename(filename).strip()
+
+    # Normalize separators and remove '.' / '..' segments
+    parts = [
+        part for part in name.replace("\\", "/").split("/")
+        if part not in ("", ".", "..")
+    ]
+    safe = "-".join(parts) or "output"
+
+    # Allow only alphanumeric characters and a small safe set
+    safe = "".join(
+        c if (c.isalnum() or c in (".", "_", "-")) else "_"
+        for c in safe
+    )
+
+    # Remove leading/trailing dots and ensure non-empty
+   safe = safe.strip(".") or "output"
+
+    # Azure Blob names can be long; keep within a reasonable limit
+    return safe[:1024]
+
+
 def write_output(filename: str, content: str, as_json: bool = False) -> discord.File:
     """Serialize content, upload to Azure Blob Storage, and return a discord.File for sending."""
     data = json.dumps(content, ensure_ascii=False, indent=4) if as_json else content
     blob_bytes = data.encode('utf-8')
 
+    safe_filename = _sanitize_blob_filename(filename)
+    if safe_filename != filename:
+        logger.warning(f"Sanitized filename from '{filename}' to '{safe_filename}' for blob storage and Discord")
+
     if _container_client is not None:
         try:
-            _container_client.upload_blob(filename, blob_bytes, overwrite=True)
-            logger.info(f"Uploaded {filename} to blob storage ({len(blob_bytes)} bytes)")
+            _container_client.upload_blob(safe_filename, blob_bytes, overwrite=True)
+            logger.info(f"Uploaded {safe_filename} to blob storage ({len(blob_bytes)} bytes)")
         except Exception as e:
-            logger.error(f"Failed to upload {filename} to blob storage: {e}")
+            logger.error(f"Failed to upload {safe_filename} to blob storage: {e}")
     else:
-        logger.warning(f"Blob storage not available; {filename} only sent to Discord")
+        logger.warning(f"Blob storage not available; {safe_filename} only sent to Discord")
 
-    return discord.File(BytesIO(blob_bytes), filename=filename)
+    return discord.File(BytesIO(blob_bytes), filename=safe_filename)
 
 class Client(commands.Bot):
     def __init__(self, *args, **kwargs):
