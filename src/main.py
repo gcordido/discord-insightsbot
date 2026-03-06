@@ -14,7 +14,7 @@ import os
 from io import BytesIO
 from pathlib import Path
 from discord import File
-from sentiment import score_messages, summarize_scores
+from sentiment import score_messages, summarize_scores, FILTERED_ROLES
 from azure.storage.blob import BlobServiceClient, ContainerClient
 from azure.core.exceptions import ResourceExistsError
 import logging
@@ -46,6 +46,25 @@ REPORT_CHANNELS = [
     "sk-dotnet",
     "sk-python",
     "foundry-models"
+]
+
+UX_REPORT_CHANNELS = [
+    "foundry-general-discussion",
+    "azure-openai",
+    "foundry-models",
+    "ai-agents",
+    "mcp",
+    "foundry-local",
+    "ai-agents-for-beginners",
+    "foundry-iq",
+    "startups-and-founders",
+    "foundry-tools",
+    "security",
+    "observability",
+    "mcp-for-beginners",
+    "ai-toolkit",
+    "vs-code",
+    "ai-templates"
 ]
 
 # ── Shared Helpers ──────────────────────────────────────────────────────────────
@@ -108,6 +127,37 @@ async def check_permissions(interaction: discord.Interaction) -> bool:
     return True
 
 
+FILTER_BATCH_SIZE = 25
+UX_FILTER_PROMPT = (Path(__file__).parent / "sys_messages" / "ux_filter.txt").read_text()
+
+
+async def filter_design_messages(ai_client, messages: list[dict]) -> list[dict]:
+    """Filter messages to only design/UX-related feedback from community members."""
+    community_msgs = [msg for msg in messages if msg.get('author_role', '') not in FILTERED_ROLES]
+
+    if not community_msgs:
+        return []
+
+    design_messages = []
+    total_batches = (len(community_msgs) + FILTER_BATCH_SIZE - 1) // FILTER_BATCH_SIZE
+
+    for i in range(0, len(community_msgs), FILTER_BATCH_SIZE):
+        batch = community_msgs[i:i + FILTER_BATCH_SIZE]
+        batch_num = i // FILTER_BATCH_SIZE + 1
+        try:
+            response = await get_response(ai_client, prompt=json.dumps(batch), system_message=UX_FILTER_PROMPT)
+            cleaned = response.strip()
+            if cleaned.startswith("```"):
+                cleaned = cleaned.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
+            filtered = json.loads(cleaned)
+            design_messages.extend(filtered)
+            logger.info(f"UX filter batch {batch_num}/{total_batches}: {len(filtered)} design messages found")
+        except Exception as e:
+            logger.warning(f"UX filter batch {batch_num}/{total_batches} failed, skipping: {e}")
+
+    return design_messages
+
+
 def _sanitize_blob_filename(filename: str) -> str:
     """
     Sanitize a filename for use as an Azure Blob name and Discord attachment.
@@ -134,7 +184,7 @@ def _sanitize_blob_filename(filename: str) -> str:
     )
 
     # Remove leading/trailing dots and ensure non-empty
-   safe = safe.strip(".") or "output"
+    safe = safe.strip(".") or "output"
 
     # Azure Blob names can be long; keep within a reasonable limit
     return safe[:1024]
@@ -434,6 +484,46 @@ async def report_fix(interaction: discord.Interaction, date_range: str = None):
         logger.error(f"HTTP error during report: {e}")
         await interaction.followup.send(f"An error occurred: {e}", ephemeral=True)
 
+
+@client.tree.command(name='ux_report', description='Generates a UX/design feedback report from community channels', guild=GUILD_ID)
+@app_commands.describe(date_range="Optional date range in format 'MM-DD-YYYY to MM-DD-YYYY' (e.g., '06-01-2025 to 06-30-2025')")
+async def ux_report(interaction: discord.Interaction, date_range: str = None):
+    await interaction.response.defer(ephemeral=True, thinking=True)
+
+    if not await check_permissions(interaction):
+        return
+
+    if date_range:
+        try:
+            start_utc, end_utc = parse_date_range(date_range)
+        except ValueError:
+            await interaction.followup.send("Invalid date range format. Use 'MM-DD-YYYY to MM-DD-YYYY' (e.g., '06-01-2025 to 06-30-2025')", ephemeral=True)
+            return
+    else:
+        start_utc, end_utc = get_static_range(14)
+
+    try:
+        content, file_name = await build_ux_report(
+            client, start_utc, end_utc,
+            channels=UX_REPORT_CHANNELS,
+            guild=interaction.guild
+        )
+        output_file = write_output(file_name, content)
+        await interaction.followup.send(content='Here is your UX feedback report:', file=output_file, ephemeral=True)
+    except BadRequestError as e:
+        if "content_filter" in str(e) or "ResponsibleAIPolicyViolation" in str(e):
+            await interaction.followup.send(
+                "⚠️ **Content Filter Error**: The report generation was blocked by Azure OpenAI's content management policy. "
+                "This can happen when the message content triggers safety filters. "
+                "Please try running the report again with a different date range or contact an administrator if the issue persists.",
+                ephemeral=True
+            )
+        else:
+            raise
+    except httpx.HTTPStatusError as e:
+        logger.error(f"HTTP error during UX report: {e}")
+        await interaction.followup.send(f"An error occurred: {e}", ephemeral=True)
+
 # ── Report Builder ──────────────────────────────────────────────────────────────
 
 async def build_pulse_report(bot: Client, start: datetime, end: datetime,
@@ -492,6 +582,86 @@ async def build_pulse_report(bot: Client, start: datetime, end: datetime,
         + sentiment_summary + "\n\n" + opportunities
     )
     file_name = f"new_report-{datetime.now(timezone.utc).strftime('%Y-%m-%d_%Hh')}.md"
+    return content, file_name
+
+
+async def build_ux_report(bot: Client, start: datetime, end: datetime,
+                          channels: list[str], guild=None) -> tuple[str, str]:
+    """Build a UX/design feedback report from specified channels. Returns (content, filename)."""
+    all_messages = []
+    for ch_name in channels:
+        if guild:
+            channel_obj = discord.utils.get(guild.text_channels, name=ch_name)
+        else:
+            channel_obj = discord.utils.get(bot.get_all_channels(), name=ch_name)
+        if not channel_obj:
+            logger.warning(f"Channel '{ch_name}' not found, skipping")
+            continue
+        async for msg in channel_obj.history(limit=1000, after=start, before=end, oldest_first=True):
+            all_messages.append({
+                'channel': ch_name,
+                'author': msg.author.name,
+                'content': msg.content,
+                'link': msg.jump_url,
+                'author_role': str(getattr(msg.author, 'top_role', 'None'))
+            })
+        logger.info(f"Collected messages from #{ch_name}")
+
+    logger.info(f"Filtering {len(all_messages)} messages for design/UX relevance...")
+    design_messages = await filter_design_messages(bot.azure_client, all_messages)
+    logger.info(f"Found {len(design_messages)} design-related messages")
+
+    if not design_messages:
+        date_range_str = f"{start.strftime('%Y-%m-%d')} - {end.strftime('%Y-%m-%d')}"
+        content = (
+            "# Azure AI Foundry UX Feedback Report\n\n"
+            f"**Date Range:** {date_range_str}\n\n"
+            "No design-related feedback was found in the specified channels for this date range.\n"
+        )
+        file_name = f"ux_report-{datetime.now(timezone.utc).strftime('%Y-%m-%d_%Hh')}.md"
+        return content, file_name
+
+    logger.info("Scoring design messages for sentiment...")
+    scored_messages = await score_messages(bot.azure_client, design_messages)
+    stats = summarize_scores(scored_messages)
+
+    prompt_file = Path(__file__).parent / "sys_messages" / "ux_report.txt"
+    prompts = json.loads(prompt_file.read_text())
+
+    logger.info("Generating Design Themes...")
+    design_themes = await get_response(
+        bot.azure_client, prompt=json.dumps(design_messages),
+        system_message=prompts["design_themes"]
+    )
+    logger.info("Generating Design Sentiment Summary...")
+    sentiment_sys = prompts["sentiment_summary"].format(**stats)
+    sentiment_summary = await get_response(
+        bot.azure_client, prompt=json.dumps(scored_messages),
+        system_message=sentiment_sys
+    )
+    logger.info("Generating Actionable Items...")
+    actionable_items = await get_response(
+        bot.azure_client, prompt=json.dumps(scored_messages),
+        system_message=prompts["actionable_items"]
+    )
+    logger.info("Generating Engagement Opportunities...")
+    engagement = await get_response(
+        bot.azure_client, prompt=json.dumps(design_messages),
+        system_message=prompts["engagement_opportunities"]
+    )
+
+    date_range_str = f"{start.strftime('%Y-%m-%d')} - {end.strftime('%Y-%m-%d')}"
+    content = (
+        "# Azure AI Foundry UX Feedback Report\n\n"
+        f"**Date Range:** {date_range_str}\n\n"
+        + design_themes + "\n\n"
+        + "## Sentiment Breakdown\n"
+        + f"Positive: {stats['positive_pct']:.1f}%, Negative: {stats['negative_pct']:.1f}%, Neutral: {stats['neutral_pct']:.1f}%\n\n"
+        + sentiment_summary + "\n\n"
+        + actionable_items + "\n\n"
+        + engagement
+    )
+    file_name = f"ux_report-{datetime.now(timezone.utc).strftime('%Y-%m-%d_%Hh')}.md"
     return content, file_name
 
 
