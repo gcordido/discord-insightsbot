@@ -1,47 +1,97 @@
 # Discord Insights Bot
 
-A bot designed to extract and summarize feedback from various Discord channels within a Discord server.
+A Discord bot that extracts community feedback from the Microsoft Azure AI Foundry Discord server, generates AI-powered summaries and sentiment reports, and uploads outputs to Azure Blob Storage.
+
+## Architecture
+
+<p align="center">
+  <img src="assets/architecture_diagram.png" alt="Architecture Diagram" width="700">
+</p>
+
+**Core flow:** Discord slash command → fetch channel messages → call Azure OpenAI for analysis → upload result to Azure Blob Storage → return as Discord file attachment.
+
+### Project Structure
+
+```
+src/
+├── main.py              # Bot entrypoint, slash commands, shared helpers, Client class
+├── connections.py        # Azure OpenAI client factory + get_response() wrapper
+├── sentiment.py          # Sentiment scoring (batched + fallback) and score aggregation
+└── sys_messages/         # System prompt .txt files loaded at module level
+tests/
+└── test_helpers.py       # pytest tests for helpers, sentiment, and UX filter
+```
 
 ## Commands
 
-The following slash commands are available (all must be invoked in the `#insights` channel and require Manage Messages permission):
+All slash commands must be invoked in the `#insights` channel and require the **Manage Messages** permission.
 
-### `/getmessages <target> [days]`
-- **target** (required): The Discord text channel to retrieve messages from. Use a channel mention (e.g., `#general`) or the exact channel name.
-- **days** (optional): Number of days back from now to include in the export. Must be a positive integer; defaults to **60**.
+| Command | Parameters | Output | Description |
+|---------|-----------|--------|-------------|
+| `/getmessages` | `target`, `date_range?` | JSON | Raw message export from a single channel |
+| `/summarize` | `target`, `date_range?` | Markdown | AI-generated theme summary of a single channel |
+| `/analyze` | `target`, `date_range?` | Markdown | Sentiment scoring + AI analysis of a single channel |
+| `/sentiment` | `target`, `date_range?` | JSON | Raw sentiment-scored message export |
+| `/new_report` | `date_range?` | Markdown | Multi-channel pulse report (Key Takeaways, Sentiment, Opportunities) |
+| `/ux_report` | `date_range?` | Markdown | Multi-channel UX/design feedback report |
 
-Retrieves raw message data (author, content, link, author_role) in JSON format and sends it as an attachment.
+- **`target`** — The Discord text channel to process.
+- **`date_range`** — Optional, format: `MM-DD-YYYY to MM-DD-YYYY`. Defaults to a 60-day window for single-channel commands, or a 14-day static window (ending Monday 8 AM PST) for multi-channel reports.
 
-### `/summarize <target> [days]`
-- **target** (required): The Discord text channel to summarize.
-- **days** (optional): Number of days back from now to include in the summary. Must be a positive integer; defaults to **60**.
+## Setup
 
-Fetches messages and uses the AI to generate a markdown summary, capturing key points and trends.
+### Prerequisites
 
-### `/analyze <target> [days]`
-- **target** (required): The Discord text channel to analyze for sentiment.
-- **days** (optional): Number of days back from now to include in the sentiment analysis. Must be a positive integer; defaults to **60**.
+- Python 3.13+
+- Azure OpenAI resource
+- Azure Blob Storage account
+- Discord bot token with Message Content and Server Members intents
 
-Performs sentiment scoring on each message, outputs a JSON file of scores, and produces a markdown report with:
-1. **Sentiment Breakdown** (positive/negative/neutral percentages)
-2. **Examples** of outstanding sentiment
-3. **Executive Summary** of trends
+### Environment Variables
 
-### `/sentiment <target> [days]`
-- **target** (required): The Discord text channel to score.
-- **days** (optional): Number of days back from now to include in the sentiment export. Must be a positive integer; defaults to **60**.
+Copy `.env.sample` to `.env` and fill in the values:
 
-Runs a raw sentiment score on each message and returns a JSON attachment of messages with `sentiment_score` values.
+```bash
+cp .env.sample .env
+```
 
-### `/new_report`
-No parameters.
+| Variable | Description |
+|----------|-------------|
+| `DISCORD_TOKEN` | Discord bot token |
+| `DISCORD_GUILD` | Discord server (guild) ID |
+| `AZURE_OPENAI_API_KEY` | Azure OpenAI API key |
+| `AZURE_OPENAI_API_BASE` | Azure OpenAI endpoint URL |
+| `AZURE_OPENAI_API_VERSION` | Azure OpenAI API version |
+| `AZURE_OPENAI_API_MODEL` | Deployment model name |
+| `AZURE_STORAGE_CONNECTION_STRING` | Azure Blob Storage connection string |
+| `AZURE_STORAGE_CONTAINER_NAME` | Blob container name (default: `generated-files`) |
 
-Builds a consolidated pulse report across multiple predefined channels, covering:
-1. **Key Takeaways**
-2. **Emerging Themes** (table format)
-3. **Sentiment Breakdown & Summary**
-4. **Opportunities**
+### Run Locally
 
-Data is automatically pulled from a static window (this week's Monday at 8AM PST back to two weeks prior).
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+python3 src/main.py
+```
 
-Reports and JSON outputs are saved under the `generated_files/` directory and returned as attachments in Discord.
+### Run with Docker
+
+```bash
+docker build -t discord-bot .
+docker run -p 5000:5000 --env-file .env discord-bot
+```
+
+### Run Tests
+
+```bash
+python -m pytest tests/ -v
+```
+
+## Deployment
+
+Pushes to `main` trigger a GitHub Actions workflow that:
+1. Builds a Docker image
+2. Pushes to Azure Container Registry
+3. Updates the Azure Container App
+
+A health check endpoint (`GET /health` on port 5000) reports bot connectivity and latency.
