@@ -106,7 +106,7 @@ tests/
 ## Known Issues / Considerations
 
 - `build_pulse_report()` and `build_ux_report()` share duplicated message collection loops — future refactor candidate
-- **🔑 Azure Secrets / Tenant Migration:** When migrating Azure tenants, update these GitHub repo secrets: `AZURE_CREDENTIALS` (service principal JSON), `ACR_NAME`, `CONTAINERAPPS_NAME`, `RESOURCE_GROUP`. The workflow uses `auth-type: creds` with the legacy JSON format — consider migrating to OIDC federated credentials (`auth-type: SERVICE_PRINCIPAL`) at that time to eliminate client secret rotation.
+- **🔑 Azure Secrets / Tenant Migration:** When migrating Azure tenants, update these GitHub repo secrets: `AZURE_CREDENTIALS` (service principal JSON with `clientId`, `clientSecret`, `tenantId`, `subscriptionId`), `ACR_NAME`, `CONTAINERAPPS_NAME`, `RESOURCE_GROUP`. The workflow uses direct `az login --service-principal` because `azure/login` v1/v2 dropped `creds` support — consider migrating to OIDC federated credentials at that time to eliminate client secret rotation.
 
 ## Quick Commands
 
