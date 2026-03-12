@@ -105,9 +105,8 @@ tests/
 
 ## Known Issues / Considerations
 
-- CI/CD workflow has no test step — deploys without running `pytest` first
-- CI/CD has no health check or rollback after deploy
 - `build_pulse_report()` and `build_ux_report()` share duplicated message collection loops — future refactor candidate
+- **🔑 Azure Secrets / Tenant Migration:** When migrating Azure tenants, update these GitHub repo secrets: `AZURE_CREDENTIALS` (service principal JSON), `ACR_NAME`, `CONTAINERAPPS_NAME`, `RESOURCE_GROUP`. The workflow uses `auth-type: creds` with the legacy JSON format — consider migrating to OIDC federated credentials (`auth-type: SERVICE_PRINCIPAL`) at that time to eliminate client secret rotation.
 
 ## Quick Commands
 
@@ -128,4 +127,4 @@ docker build -t discord-bot . && docker run -p 5000:5000 --env-file .env discord
 
 ## Next Immediate Action
 
-Fix Microsoft role users in Key Takeaways ([Issue #8](https://github.com/gcordido/discord-insightsbot/issues/8)) — create `fix/role-filter-takeaways` branch, apply filter, add test.
+Group Key Takeaways by relevance ([Issue #9](https://github.com/gcordido/discord-insightsbot/issues/9)) — order by message volume in `/new_report`.
