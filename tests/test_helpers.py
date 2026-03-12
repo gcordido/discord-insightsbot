@@ -290,3 +290,78 @@ class TestFilterDesignMessages:
         with patch('main.get_response', new_callable=AsyncMock, return_value='[]'):
             result = await filter_design_messages(mock_client, msgs)
         assert result == []
+
+
+class TestBuildPulseReportRoleFilter:
+    """Tests that build_pulse_report filters Microsoft/Admin/Moderator roles from Key Takeaways."""
+
+    @pytest.mark.asyncio
+    async def test_key_takeaways_excludes_filtered_roles(self):
+        """Verify the prompt sent for key_takeaways contains only community messages."""
+        from main import build_pulse_report
+        from datetime import datetime, timezone
+        import json
+
+        mock_bot = AsyncMock()
+        mock_bot.azure_client = AsyncMock()
+
+        community_msg = {'channel': 'general', 'author': 'user1', 'content': 'love the new feature',
+                         'link': 'http://link1', 'author_role': 'User'}
+        microsoft_msg = {'channel': 'general', 'author': 'msft1', 'content': 'we shipped a fix',
+                         'link': 'http://link2', 'author_role': 'Microsoft'}
+        admin_msg = {'channel': 'general', 'author': 'admin1', 'content': 'pinned message',
+                     'link': 'http://link3', 'author_role': 'Admin'}
+
+        mock_channel = AsyncMock()
+        mock_channel.name = 'general'
+
+        mock_discord_msgs = []
+        for m in [community_msg, microsoft_msg, admin_msg]:
+            mock_msg = AsyncMock()
+            mock_msg.author.name = m['author']
+            mock_msg.content = m['content']
+            mock_msg.jump_url = m['link']
+            mock_msg.author.top_role = m['author_role']
+            mock_discord_msgs.append(mock_msg)
+
+        from unittest.mock import MagicMock
+        mock_channel.history = MagicMock(return_value=AsyncIteratorMock(mock_discord_msgs))
+        mock_bot.get_all_channels = MagicMock(return_value=[mock_channel])
+
+        with patch('main.score_messages', new_callable=AsyncMock, return_value=[community_msg]) as mock_score, \
+             patch('main.summarize_scores', return_value={
+                 'positive_pct': 100.0, 'negative_pct': 0.0, 'neutral_pct': 0.0,
+                 'average_score': 0.8, 'total': 1,
+                 'top_positive_messages': [], 'top_negative_messages': []
+             }), \
+             patch('main.get_response', new_callable=AsyncMock, return_value='## Takeaways\n- Great feature') as mock_get:
+            await build_pulse_report(mock_bot,
+                                     datetime(2025, 1, 1, tzinfo=timezone.utc),
+                                     datetime(2025, 1, 31, tzinfo=timezone.utc),
+                                     ['general'])
+
+            # First call is key_takeaways — verify it only got community messages
+            takeaway_call = mock_get.call_args_list[0]
+            prompt_data = json.loads(takeaway_call.kwargs.get('prompt', takeaway_call[1].get('prompt', '[]')))
+            authors = [m['author'] for m in prompt_data]
+            assert 'user1' in authors
+            assert 'msft1' not in authors, "Microsoft role user should be filtered from Key Takeaways"
+            assert 'admin1' not in authors, "Admin role user should be filtered from Key Takeaways"
+
+
+class AsyncIteratorMock:
+    """Helper to mock async iterators like channel.history()."""
+    def __init__(self, items):
+        self._items = items
+        self._index = 0
+
+    def __aiter__(self):
+        self._index = 0
+        return self
+
+    async def __anext__(self):
+        if self._index >= len(self._items):
+            raise StopAsyncIteration
+        item = self._items[self._index]
+        self._index += 1
+        return item
