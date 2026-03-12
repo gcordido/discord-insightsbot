@@ -96,7 +96,14 @@ jobs:
           az containerapp update \
             --name ${{ secrets.CONTAINERAPPS_NAME }} \
             --resource-group ${{ secrets.RESOURCE_GROUP }} \
-            --image $IMAGE_NAME
+            --image $IMAGE_NAME \
+            --min-replicas 1
+
+      - name: Start Container App
+        run: |
+          az containerapp start \
+            --name ${{ secrets.CONTAINERAPPS_NAME }} \
+            --resource-group ${{ secrets.RESOURCE_GROUP }} || true
 
       - name: Health check
         run: |
