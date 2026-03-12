@@ -220,9 +220,8 @@ class Client(commands.Bot):
     async def on_ready(self):
         logger.info(f'Logged on as {self.user}')
         try:
-            guild = discord.Object(id=discord_guild_id)
-            synced = await self.tree.sync(guild=guild)
-            logger.info(f'Synced {len(synced)} commands to {guild.id}')
+            synced = await self.tree.sync(guild=GUILD_ID)
+            logger.info(f'Synced {len(synced)} commands to {GUILD_ID.id}')
         except Exception as e:
             logger.error(f'Command sync failed: {e}')
 
@@ -297,7 +296,7 @@ intents.message_content = True
 intents.members = True
 client = Client(command_prefix="!", intents=intents)
 
-GUILD_ID = discord.Object(id=discord_guild_id)
+GUILD_ID = discord.Object(id=int(discord_guild_id)) if discord_guild_id else None
 
 # ── Commands ────────────────────────────────────────────────────────────────────
 
