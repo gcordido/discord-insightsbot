@@ -99,11 +99,17 @@ jobs:
             --image $IMAGE_NAME \
             --min-replicas 1
 
-      - name: Start Container App
+      - name: Restart active revision
         run: |
-          az containerapp start \
+          REVISION=$(az containerapp show \
             --name ${{ secrets.CONTAINERAPPS_NAME }} \
-            --resource-group ${{ secrets.RESOURCE_GROUP }} || true
+            --resource-group ${{ secrets.RESOURCE_GROUP }} \
+            --query "properties.latestRevisionName" -o tsv)
+          echo "Restarting revision: ${REVISION}"
+          az containerapp revision restart \
+            --name ${{ secrets.CONTAINERAPPS_NAME }} \
+            --resource-group ${{ secrets.RESOURCE_GROUP }} \
+            --revision "${REVISION}"
 
       - name: Health check
         run: |
