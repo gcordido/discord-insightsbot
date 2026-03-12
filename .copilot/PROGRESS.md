@@ -78,13 +78,17 @@ tests/
 | UX report tests (7 tests)    | ✅     | 2026-03-06 | Role filtering, batching, fencing  |
 | Command overlap analysis      | ✅     | 2026-03-06 | No redundant commands found        |
 
+### Phase 3: Report Improvements
+| Task                                   | Status | Date       | Notes                                      |
+|----------------------------------------|--------|------------|--------------------------------------------|
+| Fix Microsoft roles in Key Takeaways   | ✅     | 2026-03-12 | PR #11 merged, fixes #8. Filtered `community_messages` before key_takeaways AI call |
+
 ## Pending Tasks 🔲
 
-### Phase 3: Report Improvements
+### Phase 3: Report Improvements (continued)
 | Task                               | Priority | Blocked By | Issue | Notes                                      |
 |------------------------------------|----------|------------|-------|--------------------------------------------|
-| Fix Microsoft roles in Key Takeaways | High     | —          | [#8](https://github.com/gcordido/discord-insightsbot/issues/8) | `all_messages` sent unfiltered to AI call |
-| Group Key Takeaways by relevance   | Medium   | #8         | [#9](https://github.com/gcordido/discord-insightsbot/issues/9) | Order by message volume, `/new_report` only |
+| Group Key Takeaways by relevance   | Medium   | —          | [#9](https://github.com/gcordido/discord-insightsbot/issues/9) | Order by message volume, `/new_report` only |
 
 ### Phase 4: CI/CD
 | Task                                    | Priority | Blocked By | Issue | Notes                                          |
