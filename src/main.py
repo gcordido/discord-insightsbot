@@ -555,9 +555,11 @@ async def build_pulse_report(bot: Client, start: datetime, end: datetime,
     prompt_file = Path(__file__).parent / "sys_messages" / "new_report.txt"
     prompts = json.loads(prompt_file.read_text())
 
+    community_messages = [m for m in all_messages if m.get('author_role', '') not in FILTERED_ROLES]
+
     logger.info("Generating Key Takeaways...")
     key_takeaways = await get_response(
-        bot.azure_client, prompt=json.dumps(all_messages),
+        bot.azure_client, prompt=json.dumps(community_messages),
         system_message=prompts["key_takeaways"]
     )
     logger.info("Generating Sentiment Summary...")
