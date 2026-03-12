@@ -42,10 +42,20 @@ jobs:
         env:
           AZURE_CREDENTIALS: ${{ secrets.AZURE_CREDENTIALS }}
         run: |
+          if [ -z "$AZURE_CREDENTIALS" ]; then
+            echo "::error::AZURE_CREDENTIALS secret is empty or not set"
+            exit 1
+          fi
           CLIENT_ID=$(echo "$AZURE_CREDENTIALS" | jq -r '.clientId')
           CLIENT_SECRET=$(echo "$AZURE_CREDENTIALS" | jq -r '.clientSecret')
           TENANT_ID=$(echo "$AZURE_CREDENTIALS" | jq -r '.tenantId')
           SUBSCRIPTION_ID=$(echo "$AZURE_CREDENTIALS" | jq -r '.subscriptionId')
+          for var in CLIENT_ID CLIENT_SECRET TENANT_ID SUBSCRIPTION_ID; do
+            if [ -z "${!var}" ] || [ "${!var}" = "null" ]; then
+              echo "::error::Failed to parse ${var} from AZURE_CREDENTIALS JSON"
+              exit 1
+            fi
+          done
           az login --service-principal \
             -u "$CLIENT_ID" \
             -p "$CLIENT_SECRET" \
