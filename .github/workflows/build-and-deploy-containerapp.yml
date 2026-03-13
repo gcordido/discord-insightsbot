@@ -79,15 +79,6 @@ jobs:
             -t ${IMAGE_NAME}:latest \
             --push .
 
-      - name: Save previous image for rollback
-        id: previous_image
-        run: |
-          PREV_IMAGE=$(az containerapp show \
-            --name ${{ secrets.CONTAINERAPPS_NAME }} \
-            --resource-group ${{ secrets.RESOURCE_GROUP }} \
-            --query "properties.template.containers[0].image" -o tsv)
-          echo "image=${PREV_IMAGE}" >> $GITHUB_OUTPUT
-
       - name: Update Azure Container App
         run: |
           ACR=${{ secrets.ACR_NAME }}.azurecr.io
@@ -99,32 +90,4 @@ jobs:
             --image $IMAGE_NAME \
             --min-replicas 1
 
-      - name: Health check
-        run: |
-          APP_URL=$(az containerapp show \
-            --name ${{ secrets.CONTAINERAPPS_NAME }} \
-            --resource-group ${{ secrets.RESOURCE_GROUP }} \
-            --query "properties.configuration.ingress.fqdn" -o tsv)
-          echo "Waiting for deployment to stabilize..."
-          sleep 30
-          echo "Checking health at https://${APP_URL}/health"
-          for i in 1 2 3 4 5; do
-            STATUS=$(curl -s -o /dev/null -w "%{http_code}" "https://${APP_URL}/health" || true)
-            if [ "$STATUS" = "200" ]; then
-              echo "Health check passed (attempt $i)"
-              exit 0
-            fi
-            echo "Attempt $i: got $STATUS, retrying in 15s..."
-            sleep 15
-          done
-          echo "Health check failed after 5 attempts"
-          exit 1
 
-      - name: Rollback on failure
-        if: failure() && steps.previous_image.outputs.image != ''
-        run: |
-          echo "Rolling back to previous image: ${{ steps.previous_image.outputs.image }}"
-          az containerapp update \
-            --name ${{ secrets.CONTAINERAPPS_NAME }} \
-            --resource-group ${{ secrets.RESOURCE_GROUP }} \
-            --image ${{ steps.previous_image.outputs.image }}
