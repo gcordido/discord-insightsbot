@@ -1,7 +1,7 @@
 import os
 import logging
 from os import environ as env
-from openai import AzureOpenAI
+from openai import OpenAI
 from dotenv import load_dotenv, find_dotenv
 import asyncio
 from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception
@@ -15,26 +15,23 @@ def _is_retryable(exc: BaseException) -> bool:
         return exc.response.status_code == 429 or exc.response.status_code >= 500
     return False
 
-def create_client() -> AzureOpenAI:
+def create_client() -> OpenAI:
     dotenv_path = find_dotenv()
     load_dotenv(dotenv_path, override=True)
     api_key = env.get("AZURE_OPENAI_API_KEY")
     endpoint = env.get("AZURE_OPENAI_API_BASE")
-    api_version = env.get("AZURE_OPENAI_API_VERSION")
     missing = [
         v for v in (
             "AZURE_OPENAI_API_BASE", 
             "AZURE_OPENAI_API_KEY", 
-            "AZURE_OPENAI_API_VERSION"
         ) if not os.getenv(v)
     ]
     if missing:
         raise RuntimeError(f"Missing required environment variables: {', '.join(missing)}")
 
-    client = AzureOpenAI(
+    client = OpenAI(
         api_key=api_key,
-        azure_endpoint=endpoint,
-        api_version=api_version,
+        base_url=f"{endpoint}/openai/v1",
     )
 
     return client
@@ -46,7 +43,7 @@ def create_client() -> AzureOpenAI:
     before_sleep=lambda rs: logger.warning(f"Retrying API call (attempt {rs.attempt_number}): {rs.outcome.exception()}")
 )
 def _sync_get_response(
-        client: AzureOpenAI,
+        client: OpenAI,
         prompt: str,
         system_message: str,
         temperature: float | None = None,
