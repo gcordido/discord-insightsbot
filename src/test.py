@@ -1,19 +1,15 @@
 import os
 from os import environ as env
 from dotenv import load_dotenv, find_dotenv
-from openai import AzureOpenAI
+from openai import OpenAI
 
 def show():
-    print(env.get("AZURE_OPENAI_API_KEY"))
     print(env.get("AZURE_OPENAI_API_BASE"))
-    print(env.get("AZURE_OPENAI_API_VERSION"))
-
 
 def test():
-    client = AzureOpenAI(
+    client = OpenAI(
         api_key=env.get("AZURE_OPENAI_API_KEY"),
-        azure_endpoint=env.get("AZURE_OPENAI_API_BASE"),
-        api_version=env.get("AZURE_OPENAI_API_VERSION"),
+        base_url=env.get("AZURE_OPENAI_API_BASE") + "/openai/v1",
     )
 
     completion = client.chat.completions.create(
