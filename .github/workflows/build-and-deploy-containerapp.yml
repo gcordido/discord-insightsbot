@@ -11,6 +11,10 @@ on:
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
+permissions:
+  contents: read
+  id-token: write
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -39,28 +43,11 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Azure Login
-        env:
-          AZURE_CREDENTIALS: ${{ secrets.AZURE_CREDENTIALS }}
-        run: |
-          if [ -z "$AZURE_CREDENTIALS" ]; then
-            echo "::error::AZURE_CREDENTIALS secret is empty or not set"
-            exit 1
-          fi
-          CLIENT_ID=$(echo "$AZURE_CREDENTIALS" | jq -r '.clientId')
-          CLIENT_SECRET=$(echo "$AZURE_CREDENTIALS" | jq -r '.clientSecret')
-          TENANT_ID=$(echo "$AZURE_CREDENTIALS" | jq -r '.tenantId')
-          SUBSCRIPTION_ID=$(echo "$AZURE_CREDENTIALS" | jq -r '.subscriptionId')
-          for var in CLIENT_ID CLIENT_SECRET TENANT_ID SUBSCRIPTION_ID; do
-            if [ -z "${!var}" ] || [ "${!var}" = "null" ]; then
-              echo "::error::Failed to parse ${var} from AZURE_CREDENTIALS JSON"
-              exit 1
-            fi
-          done
-          az login --service-principal \
-            -u "$CLIENT_ID" \
-            -p "$CLIENT_SECRET" \
-            -t "$TENANT_ID"
-          az account set --subscription "$SUBSCRIPTION_ID"
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
       - name: Log in to Azure Container Registry
         run: az acr login --name ${{ secrets.ACR_NAME }}
@@ -88,6 +75,28 @@ jobs:
             --name ${{ secrets.CONTAINERAPPS_NAME }} \
             --resource-group ${{ secrets.RESOURCE_GROUP }} \
             --image $IMAGE_NAME \
-            --min-replicas 1
+            --min-replicas 1 \
+            --max-replicas 1
 
+          APP_ID=$(az containerapp show \
+            --name ${{ secrets.CONTAINERAPPS_NAME }} \
+            --resource-group ${{ secrets.RESOURCE_GROUP }} \
+            --query id \
+            --output tsv)
+          az rest \
+            --method post \
+            --url "https://management.azure.com${APP_ID}/start?api-version=2025-01-01"
 
+          FQDN=$(az containerapp show \
+            --name ${{ secrets.CONTAINERAPPS_NAME }} \
+            --resource-group ${{ secrets.RESOURCE_GROUP }} \
+            --query properties.configuration.ingress.fqdn \
+            --output tsv)
+          for attempt in {1..12}; do
+            if curl --fail --silent --show-error "https://${FQDN}/health"; then
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::Container App health check failed"
+          exit 1

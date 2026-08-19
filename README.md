@@ -61,7 +61,6 @@ cp .env.sample .env
 | `DISCORD_GUILD` | Discord server (guild) ID |
 | `AZURE_OPENAI_API_KEY` | Azure OpenAI API key |
 | `AZURE_OPENAI_API_BASE` | Azure OpenAI endpoint URL |
-| `AZURE_OPENAI_API_VERSION` | Azure OpenAI API version |
 | `AZURE_OPENAI_API_MODEL` | Deployment model name |
 | `AZURE_STORAGE_CONNECTION_STRING` | Azure Blob Storage connection string |
 | `AZURE_STORAGE_CONTAINER_NAME` | Blob container name (default: `generated-files`) |
@@ -90,8 +89,20 @@ python -m pytest tests/ -v
 ## Deployment
 
 Pushes to `main` trigger a GitHub Actions workflow that:
-1. Builds a Docker image
-2. Pushes to Azure Container Registry
-3. Updates the Azure Container App
+1. Runs the test suite
+2. Authenticates to Azure with GitHub OIDC
+3. Builds and pushes a Docker image to Azure Container Registry
+4. Updates the single-replica Azure Container App
+
+The workflow requires these GitHub Actions secrets:
+
+- `AZURE_CLIENT_ID`
+- `AZURE_TENANT_ID`
+- `AZURE_SUBSCRIPTION_ID`
+- `ACR_NAME`
+- `CONTAINERAPPS_NAME`
+- `RESOURCE_GROUP`
 
 A health check endpoint (`GET /health` on port 5000) reports bot connectivity and latency.
+
+Runtime credentials are stored as Azure Container App secrets and are not managed by GitHub Actions.

@@ -185,10 +185,25 @@ class TestScoreMessagesFiltering:
             {'content': 'world', 'author_role': 'User'},
         ]
         mock_client = AsyncMock()
-        with patch('sentiment.get_response', new_callable=AsyncMock, return_value='[{"id": 0, "score": 0.5}]'):
+        with patch('sentiment.get_response', new_callable=AsyncMock, return_value='[{"id": 0, "score": 0.5}]') as mock_get:
             result = await score_messages(mock_client, msgs)
         assert len(result) == 1
         assert result[0]['content'] == 'world'
+        assert mock_get.await_args.kwargs['max_completion_tokens'] == 2048
+
+    @pytest.mark.asyncio
+    async def test_fallback_uses_small_completion_budget(self):
+        from sentiment import score_messages
+        msgs = [{'content': 'hello', 'author_role': 'User'}]
+        mock_client = AsyncMock()
+        with patch(
+            'sentiment.get_response',
+            new_callable=AsyncMock,
+            side_effect=[Exception('batch failed'), '0.25'],
+        ) as mock_get:
+            result = await score_messages(mock_client, msgs)
+        assert result[0]['sentiment_score'] == 0.25
+        assert mock_get.await_args_list[1].kwargs['max_completion_tokens'] == 32
 
     @pytest.mark.asyncio
     async def test_filters_admin_role(self):

@@ -128,6 +128,7 @@ async def check_permissions(interaction: discord.Interaction) -> bool:
 
 
 FILTER_BATCH_SIZE = 25
+FILTER_MAX_COMPLETION_TOKENS = 8192
 UX_FILTER_PROMPT = (Path(__file__).parent / "sys_messages" / "ux_filter.txt").read_text()
 
 
@@ -145,7 +146,12 @@ async def filter_design_messages(ai_client, messages: list[dict]) -> list[dict]:
         batch = community_msgs[i:i + FILTER_BATCH_SIZE]
         batch_num = i // FILTER_BATCH_SIZE + 1
         try:
-            response = await get_response(ai_client, prompt=json.dumps(batch), system_message=UX_FILTER_PROMPT)
+            response = await get_response(
+                ai_client,
+                prompt=json.dumps(batch),
+                system_message=UX_FILTER_PROMPT,
+                max_completion_tokens=FILTER_MAX_COMPLETION_TOKENS,
+            )
             cleaned = response.strip()
             if cleaned.startswith("```"):
                 cleaned = cleaned.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
