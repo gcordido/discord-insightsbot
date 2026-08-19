@@ -8,6 +8,8 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 BATCH_SIZE = 25
+BATCH_MAX_COMPLETION_TOKENS = 2048
+SINGLE_MAX_COMPLETION_TOKENS = 32
 SYS_MESSAGES_DIR = Path(__file__).parent / "sys_messages"
 SINGLE_SYSTEM_MESSAGE = (SYS_MESSAGES_DIR / "sentiment_single.txt").read_text()
 BATCH_SYSTEM_MESSAGE = (SYS_MESSAGES_DIR / "sentiment_batch.txt").read_text()
@@ -33,7 +35,12 @@ async def score_messages(client, messages: list[dict]) -> list[dict]:
 
         prompt = json.dumps(batch_input)
         try:
-            response = await get_response(client, prompt, BATCH_SYSTEM_MESSAGE)
+            response = await get_response(
+                client,
+                prompt,
+                BATCH_SYSTEM_MESSAGE,
+                max_completion_tokens=BATCH_MAX_COMPLETION_TOKENS,
+            )
             scores = _parse_batch_response(response, len(batch))
             for j, msg in enumerate(batch):
                 msg['sentiment_score'] = scores.get(j)
@@ -73,7 +80,12 @@ async def _score_individually(client, messages: list[dict]) -> None:
     for msg in messages:
         prompt = f"Message: \"{msg['content']}\""
         try:
-            score_str = await get_response(client, prompt, SINGLE_SYSTEM_MESSAGE)
+            score_str = await get_response(
+                client,
+                prompt,
+                SINGLE_SYSTEM_MESSAGE,
+                max_completion_tokens=SINGLE_MAX_COMPLETION_TOKENS,
+            )
             msg['sentiment_score'] = float(score_str.strip())
         except (ValueError, Exception) as e:
             logger.warning(f"Failed to score message individually: {e}")

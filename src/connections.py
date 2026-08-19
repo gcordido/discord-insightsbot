@@ -8,6 +8,9 @@ from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_excep
 
 logger = logging.getLogger(__name__)
 
+DEFAULT_MAX_COMPLETION_TOKENS = 16000
+
+
 def _is_retryable(exc: BaseException) -> bool:
     """Retry on 429 (rate limit) and 5xx (server errors)."""
     import httpx
@@ -47,11 +50,12 @@ def _sync_get_response(
         prompt: str,
         system_message: str,
         temperature: float | None = None,
+        max_completion_tokens: int = DEFAULT_MAX_COMPLETION_TOKENS,
 ) -> str:
     
     kwargs = dict(
         model=env.get("AZURE_OPENAI_API_MODEL"),
-        max_completion_tokens=50000,
+        max_completion_tokens=max_completion_tokens,
         messages=[
             {"role": "system", "content": system_message},
             {"role": "user", "content": prompt}
@@ -72,5 +76,18 @@ def _sync_get_response(
     
     return message.content or ""
 
-async def get_response(client, prompt, system_message, temperature: float | None = None):
-    return await asyncio.to_thread(_sync_get_response, client, prompt, system_message, temperature)
+async def get_response(
+        client,
+        prompt,
+        system_message,
+        temperature: float | None = None,
+        max_completion_tokens: int = DEFAULT_MAX_COMPLETION_TOKENS,
+):
+    return await asyncio.to_thread(
+        _sync_get_response,
+        client,
+        prompt,
+        system_message,
+        temperature,
+        max_completion_tokens,
+    )

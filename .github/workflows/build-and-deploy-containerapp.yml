@@ -78,3 +78,25 @@ jobs:
             --min-replicas 1 \
             --max-replicas 1
 
+          APP_ID=$(az containerapp show \
+            --name ${{ secrets.CONTAINERAPPS_NAME }} \
+            --resource-group ${{ secrets.RESOURCE_GROUP }} \
+            --query id \
+            --output tsv)
+          az rest \
+            --method post \
+            --url "https://management.azure.com${APP_ID}/start?api-version=2025-01-01"
+
+          FQDN=$(az containerapp show \
+            --name ${{ secrets.CONTAINERAPPS_NAME }} \
+            --resource-group ${{ secrets.RESOURCE_GROUP }} \
+            --query properties.configuration.ingress.fqdn \
+            --output tsv)
+          for attempt in {1..12}; do
+            if curl --fail --silent --show-error "https://${FQDN}/health"; then
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::Container App health check failed"
+          exit 1
